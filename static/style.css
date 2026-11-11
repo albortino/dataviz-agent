@@ -6302,9 +6302,10 @@ label.modal-section-label,
     animation: modalCenterPop 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* Modal Header */
 .dataview-header {
-    height: 56px;
-    padding: 0 var(--s4);
+    height: 62px;
+    padding: 0 24px;
     background: var(--c-surface);
     border-bottom: 1px solid var(--c-border);
     display: flex;
@@ -6316,13 +6317,19 @@ label.modal-section-label,
 .dataview-header-brand {
     display: flex;
     align-items: center;
-    gap: var(--s3);
+    gap: 14px;
+}
+
+.dataview-header-brand i.text-primary-icon-md {
+    font-size: 1.5rem;
+    color: var(--c-primary);
 }
 
 .dataview-title-row {
     display: flex;
     align-items: center;
-    gap: var(--s2);
+    gap: 10px;
+    margin-bottom: 2px;
 }
 
 .dataview-title-row h2 {
@@ -6330,125 +6337,180 @@ label.modal-section-label,
     font-weight: var(--fw-semi);
     color: var(--c-ink);
     margin: 0;
+    line-height: 1.25;
 }
 
 .dataview-badge {
     font-size: var(--fs-12);
     font-weight: var(--fw-med);
-    padding: 2px 8px;
+    padding: 2px 10px;
     background: var(--c-primary-soft);
     color: var(--c-primary);
     border-radius: var(--r-full);
+    border: 1px solid var(--badge-vega-border);
 }
 
+.modal-header-subtitle {
+    font-size: var(--fs-13);
+    color: var(--c-muted);
+    margin: 0;
+    line-height: 1.25;
+}
+
+.dataview-header-actions .modal-close-btn {
+    width: 32px;
+    height: 32px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--r-full);
+    border: 1px solid var(--c-border);
+    background: var(--c-raised);
+    color: var(--c-muted);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.dataview-header-actions .modal-close-btn:hover {
+    background: var(--c-surface);
+    color: var(--c-ink);
+    border-color: var(--c-border-strong);
+}
+
+/* Staging Action Ribbon */
 .dataview-ribbon {
-    height: 46px;
-    padding: 0 var(--s4);
+    height: 52px;
+    padding: 0 24px;
     background: var(--c-raised);
     border-bottom: 1px solid var(--c-border);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--s3);
+    gap: 16px;
     flex-shrink: 0;
 }
 
 .dataview-ribbon-left {
     display: flex;
     align-items: center;
-    gap: var(--s2);
+    gap: 12px;
 }
 
-.dataview-btn-sm {
-    height: var(--h-sm);
+.dataview-ribbon-left .button {
+    height: 34px;
+    padding: 0 14px;
     font-size: var(--fs-13);
-    padding: 0 10px;
-    border-radius: var(--r-sm);
+    font-weight: var(--fw-med);
+    border-radius: var(--r-full);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.dataview-ribbon-left .button i {
+    font-size: 12px;
 }
 
 .dataview-search-wrap {
     position: relative;
-    display: flex;
+    display: inline-flex;
     align-items: center;
 }
 
 .dataview-search-icon {
     position: absolute;
-    left: 8px;
-    font-size: var(--fs-12);
+    left: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 13px;
     color: var(--c-faint);
     pointer-events: none;
+    z-index: 2;
 }
 
-.dataview-search-field {
-    height: var(--h-sm);
-    padding: 0 24px 0 26px;
+#data-view-modal input[type="text"].dataview-search-field {
+    height: 34px;
+    padding: 0 28px 0 34px !important;
     font-size: var(--fs-13);
-    border: 1px solid var(--c-border);
-    border-radius: var(--r-sm);
+    border: 1px solid var(--c-border-strong);
+    border-radius: var(--r-full) !important;
     background: var(--c-surface);
     color: var(--c-ink);
-    width: 200px;
-    transition: width 0.2s ease, border-color 0.15s ease;
+    width: 210px;
+    box-shadow: none;
+    transition: width 0.2s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.dataview-search-field:focus {
+#data-view-modal input[type="text"].dataview-search-field:focus {
     outline: none;
     border-color: var(--c-primary);
-    width: 280px;
+    box-shadow: 0 0 0 3px var(--color-primary-glow);
+    width: 290px;
 }
 
 .dataview-search-clear {
     position: absolute;
-    right: 6px;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
     background: none;
     border: none;
     color: var(--c-faint);
     cursor: pointer;
-    padding: 2px;
+    padding: 4px;
     font-size: var(--fs-12);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--r-full);
 }
 
 .dataview-search-clear:hover {
     color: var(--c-ink);
+    background: var(--c-canvas);
 }
 
 .dataview-steps-pill {
     font-size: var(--fs-12);
     font-weight: var(--fw-med);
-    padding: 3px 10px;
+    padding: 4px 12px;
     border-radius: var(--r-full);
-    background: var(--c-canvas);
+    background: var(--c-surface);
     color: var(--c-muted);
     border: 1px solid var(--c-border);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
 }
 
 .dataview-steps-pill.active {
     background: var(--c-primary-soft);
     color: var(--c-primary);
     border-color: var(--c-primary);
+    font-weight: var(--fw-semi);
 }
 
+/* Collapsible Formula Bar */
 .dataview-formula-bar {
-    padding: 8px var(--s4);
+    padding: 10px 24px;
     background: var(--c-surface);
     border-bottom: 1px solid var(--c-border);
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
     flex-shrink: 0;
 }
 
 .dataview-formula-inputs {
     display: flex;
     align-items: center;
-    gap: var(--s3);
+    gap: 14px;
 }
 
 .dataview-input-group {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
 }
 
 .dataview-input-group label {
@@ -6466,10 +6528,10 @@ label.modal-section-label,
 }
 
 .dataview-input-group.name-group input {
-    width: 160px;
-    height: var(--h-sm);
+    width: 170px;
+    height: 34px;
     font-size: var(--fs-13);
-    padding: 0 8px;
+    padding: 0 10px;
     border: 1px solid var(--c-border);
     border-radius: var(--r-sm);
 }
@@ -6480,17 +6542,17 @@ label.modal-section-label,
 
 .dataview-input-group.expr-group input {
     width: 100%;
-    height: var(--h-sm);
+    height: 34px;
     font-size: var(--fs-13);
     font-family: var(--font-mono, monospace);
-    padding: 0 10px;
+    padding: 0 12px;
     border: 1px solid var(--c-border);
     border-radius: var(--r-sm);
 }
 
 .dataview-formula-msg {
     font-size: var(--fs-12);
-    padding: 4px 8px;
+    padding: 4px 10px;
     border-radius: var(--r-sm);
 }
 
@@ -6506,7 +6568,7 @@ label.modal-section-label,
 }
 
 .dataview-warning-banner {
-    padding: 6px var(--s4);
+    padding: 8px 24px;
     background: var(--c-warn-bg);
     color: var(--c-warn);
     font-size: var(--fs-13);
@@ -6516,6 +6578,7 @@ label.modal-section-label,
     border-bottom: 1px solid var(--color-warning-border);
 }
 
+/* Grid Viewport */
 .dataview-grid-viewport {
     flex: 1 1 0;
     min-height: 0;
@@ -6530,7 +6593,7 @@ label.modal-section-label,
     font-size: var(--fs-13);
 }
 
-/* Tabulator Styling Overrides */
+/* Tabulator Styling & Layout Overrides */
 #dataview-tabulator-table.tabulator {
     border: none;
     background-color: var(--c-surface);
@@ -6542,21 +6605,116 @@ label.modal-section-label,
     border-bottom: 1px solid var(--c-border-strong);
     color: var(--c-ink);
     font-weight: var(--fw-semi);
+    height: 40px;
 }
 
 #dataview-tabulator-table .tabulator-header .tabulator-col {
     background-color: var(--c-raised);
     border-right: 1px solid var(--c-border);
-    padding: 6px 8px;
+    height: 40px;
 }
 
 #dataview-tabulator-table .tabulator-header .tabulator-col:hover {
     background-color: var(--c-primary-soft);
 }
 
+/* Crucial: Enforce single horizontal flex row for header contents */
+#dataview-tabulator-table .tabulator-col .tabulator-col-content {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    padding: 4px 10px !important;
+    height: 100% !important;
+    box-sizing: border-box !important;
+    gap: 6px !important;
+    position: relative !important;
+}
+
+#dataview-tabulator-table .tabulator-col-title-holder {
+    display: inline-flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    gap: 6px !important;
+    position: static !important;
+}
+
+#dataview-tabulator-table .tabulator-col-title {
+    display: inline-flex !important;
+    align-items: center !important;
+    min-width: 0 !important;
+    flex: 1 1 auto !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+}
+
+#dataview-tabulator-table .dataview-col-header {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+}
+
+#dataview-tabulator-table .dataview-type-tag {
+    font-size: 11px;
+    font-weight: var(--fw-semi);
+    color: var(--c-primary);
+    background: var(--c-primary-soft);
+    padding: 1px 5px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+#dataview-tabulator-table .dataview-col-title {
+    font-weight: var(--fw-semi);
+    color: var(--c-ink);
+    font-size: var(--fs-13);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#dataview-tabulator-table .tabulator-col-sorter {
+    float: none !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex-shrink: 0 !important;
+    margin: 0 4px !important;
+    position: static !important;
+}
+
+#dataview-tabulator-table .tabulator-header-menu-button {
+    float: none !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex-shrink: 0 !important;
+    color: var(--c-muted) !important;
+    padding: 3px 6px !important;
+    margin-left: 6px !important;
+    border-radius: var(--r-sm) !important;
+    cursor: pointer !important;
+    transition: all 0.15s ease !important;
+    position: static !important;
+}
+
+#dataview-tabulator-table .tabulator-header-menu-button:hover {
+    color: var(--c-ink) !important;
+    background: var(--c-border) !important;
+}
+
 #dataview-tabulator-table .tabulator-row {
     border-bottom: 1px solid var(--c-border);
     color: var(--c-ink);
+    min-height: 34px;
 }
 
 #dataview-tabulator-table .tabulator-row:hover {
@@ -6565,61 +6723,10 @@ label.modal-section-label,
 
 #dataview-tabulator-table .tabulator-cell {
     border-right: 1px solid var(--c-border);
-    padding: 4px 8px;
+    padding: 6px 10px;
     font-feature-settings: "tnum" 1;
-}
-
-.dataview-col-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    width: 100%;
-}
-
-.dataview-type-tag {
-    font-size: 11px;
-    color: var(--c-primary);
-    background: var(--c-primary-soft);
-    padding: 1px 4px;
-    border-radius: 4px;
     display: inline-flex;
     align-items: center;
-}
-
-.dataview-col-title {
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-weight: var(--fw-semi);
-}
-
-.dataview-col-menu-btn {
-    background: none;
-    border: none;
-    color: var(--c-faint);
-    cursor: pointer;
-    padding: 2px 4px;
-    border-radius: 4px;
-    font-size: 11px;
-}
-
-#dataview-tabulator-table .tabulator-header-menu-button {
-    color: var(--c-muted);
-    padding: 3px 6px;
-    border-radius: var(--r-sm);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    margin-left: auto;
-    cursor: pointer;
-    transition: all 0.15s ease;
-}
-
-#dataview-tabulator-table .tabulator-header-menu-button:hover {
-    color: var(--c-ink);
-    background: var(--c-border);
 }
 
 .dataview-null-cell {
@@ -6633,11 +6740,13 @@ label.modal-section-label,
     color: var(--c-muted) !important;
     text-align: center;
     font-size: 11px;
+    font-family: var(--font-mono, monospace);
 }
 
+/* Modal Footer */
 .dataview-footer {
-    height: 56px;
-    padding: 0 var(--s4);
+    height: 60px;
+    padding: 0 24px;
     background: var(--c-raised);
     border-top: 1px solid var(--c-border);
     display: flex;
@@ -6654,7 +6763,7 @@ label.modal-section-label,
 .dataview-footer-actions {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
 }
 
 .dataview-footer-actions .button {
@@ -6662,10 +6771,11 @@ label.modal-section-label,
     align-items: center;
     justify-content: center;
     gap: 8px;
-    height: var(--h-md);
-    padding: 0 16px;
+    height: 36px;
+    padding: 0 18px;
     font-size: var(--fs-14);
     font-weight: var(--fw-med);
+    border-radius: var(--r-full);
 }
 
 .dataview-footer-actions .button i {
