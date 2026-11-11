@@ -209,7 +209,6 @@ export class DataViewManager {
                 title: `<div class="dataview-col-header" data-col="${this.escapeHtml(col.name)}">
                             <span class="dataview-type-tag" title="Type: ${col.type}">${typeIcon}</span>
                             <span class="dataview-col-title" title="${this.escapeHtml(col.name)}">${this.escapeHtml(col.name)}</span>
-                            <button class="dataview-col-menu-btn" title="Column actions"><i class="fa-solid fa-ellipsis-vertical"></i></button>
                         </div>`,
                 field: col.name,
                 headerSort: true,

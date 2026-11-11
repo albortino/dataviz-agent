@@ -5536,16 +5536,8 @@ label.modal-section-label,
 /* Header: Below 1350px, collapse sidebar controls pill to icons first */
 @media (max-width: 1350px) {
 
-    #set-data-btn span,
-    #dummy-data-btn span,
     .sidebars-controls-pill .copilot-header-btn span {
         display: none;
-    }
-
-    #set-data-btn,
-    #dummy-data-btn {
-        padding: 0.45rem 0.75rem;
-        min-width: auto;
     }
 
     .sidebars-controls-pill .copilot-header-btn {
@@ -6613,7 +6605,19 @@ label.modal-section-label,
     font-size: 11px;
 }
 
-.dataview-col-menu-btn:hover {
+#dataview-tabulator-table .tabulator-header-menu-button {
+    color: var(--c-muted);
+    padding: 3px 6px;
+    border-radius: var(--r-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: auto;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+#dataview-tabulator-table .tabulator-header-menu-button:hover {
     color: var(--c-ink);
     background: var(--c-border);
 }
@@ -6632,7 +6636,7 @@ label.modal-section-label,
 }
 
 .dataview-footer {
-    height: 54px;
+    height: 56px;
     padding: 0 var(--s4);
     background: var(--c-raised);
     border-top: 1px solid var(--c-border);
@@ -6650,5 +6654,22 @@ label.modal-section-label,
 .dataview-footer-actions {
     display: flex;
     align-items: center;
-    gap: var(--s2);
+    gap: 10px;
+}
+
+.dataview-footer-actions .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: var(--h-md);
+    padding: 0 16px;
+    font-size: var(--fs-14);
+    font-weight: var(--fw-med);
+}
+
+.dataview-footer-actions .button i {
+    font-size: 14px;
+    line-height: 1;
+    margin: 0;
 }
