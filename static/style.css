@@ -6284,3 +6284,371 @@ label.modal-section-label,
     opacity: 1;
     transform: translateX(-50%) translateY(0);
 }
+
+/* ==========================================================================
+   Data View & Preparation Modal (Power-Query Style)
+   ========================================================================== */
+
+#data-view-modal {
+    justify-content: center;
+    align-items: center;
+}
+
+#data-view-modal .modal-content.dataview-modal-content {
+    width: 95vw;
+    max-width: 1600px;
+    height: 90vh;
+    max-height: 92vh;
+    padding: 0;
+    border-radius: var(--r-md);
+    border: 1px solid var(--c-border-strong);
+    box-shadow: var(--shadow-pop);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    gap: 0;
+    animation: modalCenterPop 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dataview-header {
+    height: 56px;
+    padding: 0 var(--s4);
+    background: var(--c-surface);
+    border-bottom: 1px solid var(--c-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+}
+
+.dataview-header-brand {
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+}
+
+.dataview-title-row {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+}
+
+.dataview-title-row h2 {
+    font-size: var(--fs-16);
+    font-weight: var(--fw-semi);
+    color: var(--c-ink);
+    margin: 0;
+}
+
+.dataview-badge {
+    font-size: var(--fs-12);
+    font-weight: var(--fw-med);
+    padding: 2px 8px;
+    background: var(--c-primary-soft);
+    color: var(--c-primary);
+    border-radius: var(--r-full);
+}
+
+.dataview-ribbon {
+    height: 46px;
+    padding: 0 var(--s4);
+    background: var(--c-raised);
+    border-bottom: 1px solid var(--c-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s3);
+    flex-shrink: 0;
+}
+
+.dataview-ribbon-left {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+}
+
+.dataview-btn-sm {
+    height: var(--h-sm);
+    font-size: var(--fs-13);
+    padding: 0 10px;
+    border-radius: var(--r-sm);
+}
+
+.dataview-search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.dataview-search-icon {
+    position: absolute;
+    left: 8px;
+    font-size: var(--fs-12);
+    color: var(--c-faint);
+    pointer-events: none;
+}
+
+.dataview-search-field {
+    height: var(--h-sm);
+    padding: 0 24px 0 26px;
+    font-size: var(--fs-13);
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-sm);
+    background: var(--c-surface);
+    color: var(--c-ink);
+    width: 200px;
+    transition: width 0.2s ease, border-color 0.15s ease;
+}
+
+.dataview-search-field:focus {
+    outline: none;
+    border-color: var(--c-primary);
+    width: 280px;
+}
+
+.dataview-search-clear {
+    position: absolute;
+    right: 6px;
+    background: none;
+    border: none;
+    color: var(--c-faint);
+    cursor: pointer;
+    padding: 2px;
+    font-size: var(--fs-12);
+}
+
+.dataview-search-clear:hover {
+    color: var(--c-ink);
+}
+
+.dataview-steps-pill {
+    font-size: var(--fs-12);
+    font-weight: var(--fw-med);
+    padding: 3px 10px;
+    border-radius: var(--r-full);
+    background: var(--c-canvas);
+    color: var(--c-muted);
+    border: 1px solid var(--c-border);
+}
+
+.dataview-steps-pill.active {
+    background: var(--c-primary-soft);
+    color: var(--c-primary);
+    border-color: var(--c-primary);
+}
+
+.dataview-formula-bar {
+    padding: 8px var(--s4);
+    background: var(--c-surface);
+    border-bottom: 1px solid var(--c-border);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.dataview-formula-inputs {
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+}
+
+.dataview-input-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.dataview-input-group label {
+    font-size: var(--fs-13);
+    font-weight: var(--fw-med);
+    color: var(--c-muted);
+    white-space: nowrap;
+}
+
+.dataview-input-group .sql-fx {
+    font-family: var(--font-mono, monospace);
+    font-style: italic;
+    font-weight: 700;
+    color: var(--c-primary);
+}
+
+.dataview-input-group.name-group input {
+    width: 160px;
+    height: var(--h-sm);
+    font-size: var(--fs-13);
+    padding: 0 8px;
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-sm);
+}
+
+.dataview-input-group.expr-group {
+    flex: 1;
+}
+
+.dataview-input-group.expr-group input {
+    width: 100%;
+    height: var(--h-sm);
+    font-size: var(--fs-13);
+    font-family: var(--font-mono, monospace);
+    padding: 0 10px;
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-sm);
+}
+
+.dataview-formula-msg {
+    font-size: var(--fs-12);
+    padding: 4px 8px;
+    border-radius: var(--r-sm);
+}
+
+.dataview-formula-msg.error {
+    background: var(--c-danger-bg);
+    color: var(--c-danger);
+    border: 1px solid var(--color-danger-border);
+}
+
+.dataview-formula-msg.info {
+    background: var(--color-info-bg);
+    color: var(--color-info-text);
+}
+
+.dataview-warning-banner {
+    padding: 6px var(--s4);
+    background: var(--c-warn-bg);
+    color: var(--c-warn);
+    font-size: var(--fs-13);
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    border-bottom: 1px solid var(--color-warning-border);
+}
+
+.dataview-grid-viewport {
+    flex: 1 1 0;
+    min-height: 0;
+    background: var(--c-surface);
+    overflow: hidden;
+    position: relative;
+}
+
+#dataview-tabulator-table {
+    height: 100%;
+    width: 100%;
+    font-size: var(--fs-13);
+}
+
+/* Tabulator Styling Overrides */
+#dataview-tabulator-table.tabulator {
+    border: none;
+    background-color: var(--c-surface);
+    font-family: inherit;
+}
+
+#dataview-tabulator-table .tabulator-header {
+    background-color: var(--c-raised);
+    border-bottom: 1px solid var(--c-border-strong);
+    color: var(--c-ink);
+    font-weight: var(--fw-semi);
+}
+
+#dataview-tabulator-table .tabulator-header .tabulator-col {
+    background-color: var(--c-raised);
+    border-right: 1px solid var(--c-border);
+    padding: 6px 8px;
+}
+
+#dataview-tabulator-table .tabulator-header .tabulator-col:hover {
+    background-color: var(--c-primary-soft);
+}
+
+#dataview-tabulator-table .tabulator-row {
+    border-bottom: 1px solid var(--c-border);
+    color: var(--c-ink);
+}
+
+#dataview-tabulator-table .tabulator-row:hover {
+    background-color: var(--c-raised);
+}
+
+#dataview-tabulator-table .tabulator-cell {
+    border-right: 1px solid var(--c-border);
+    padding: 4px 8px;
+    font-feature-settings: "tnum" 1;
+}
+
+.dataview-col-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+}
+
+.dataview-type-tag {
+    font-size: 11px;
+    color: var(--c-primary);
+    background: var(--c-primary-soft);
+    padding: 1px 4px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+}
+
+.dataview-col-title {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: var(--fw-semi);
+}
+
+.dataview-col-menu-btn {
+    background: none;
+    border: none;
+    color: var(--c-faint);
+    cursor: pointer;
+    padding: 2px 4px;
+    border-radius: 4px;
+    font-size: 11px;
+}
+
+.dataview-col-menu-btn:hover {
+    color: var(--c-ink);
+    background: var(--c-border);
+}
+
+.dataview-null-cell {
+    color: var(--c-faint);
+    font-style: italic;
+    font-size: 11px;
+}
+
+.dataview-index-col {
+    background-color: var(--c-raised) !important;
+    color: var(--c-muted) !important;
+    text-align: center;
+    font-size: 11px;
+}
+
+.dataview-footer {
+    height: 54px;
+    padding: 0 var(--s4);
+    background: var(--c-raised);
+    border-top: 1px solid var(--c-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+}
+
+.dataview-footer-summary {
+    font-size: var(--fs-13);
+    color: var(--c-muted);
+}
+
+.dataview-footer-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+}

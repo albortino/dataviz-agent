@@ -21,6 +21,7 @@ import { GraphicWalkerManager } from './js/graphic-walker.js';
 import { AgentManager } from './js/agent.js?v=20261020_v6';
 import { SettingsManager } from './js/settings.js';
 import { CanvasManager } from './js/canvas.js';
+import { DataViewManager } from './js/data-view-table.js';
 import { exportSession, validateDatasetForSession, restoreSessionState } from './js/session.js';
 
 const isInternalColumn = c => c === 'GL_ORDINAL' || c === '_unit_id' || (typeof c === 'string' && c.startsWith('__'));
@@ -253,6 +254,8 @@ document.addEventListener('DOMContentLoaded', () => {
     sanddanceMgr.init();
     graphicWalkerMgr.init();
     agentMgr.init();
+    const dataViewMgr = new DataViewManager();
+    dataViewMgr.init();
     settingsMgr.init().then(() => {
         agentMgr.checkAvailability();
     });
@@ -370,6 +373,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (resetButton) resetButton.disabled = true;
         if (exportSessionBtn) exportSessionBtn.disabled = true;
         if (settingsExportSessionBtn) settingsExportSessionBtn.disabled = true;
+        dataViewMgr.disable();
         updateDatasetIndicator(null);
 
         if (sanddanceMgr.toolbar) sanddanceMgr.toolbar.classList.add('hidden');
@@ -883,6 +887,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (resetButton) resetButton.disabled = false;
         if (exportSessionBtn) exportSessionBtn.disabled = false;
         if (settingsExportSessionBtn) settingsExportSessionBtn.disabled = false;
+        dataViewMgr.enable();
         updateDatasetIndicator(currentDatasetName, data ? data.length : 0);
 
         sanddanceMgr.updateOptions();

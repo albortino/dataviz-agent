@@ -11,9 +11,12 @@
     <link rel="stylesheet" href="/static/style.css?v=20261020_v7">
     <!-- LineUp.js CSS and JS from a CDN -->
     <link rel="stylesheet" href="https://unpkg.com/lineupjs/build/LineUpJS.css">
+    <!-- Tabulator for Data View & Preparation Table -->
+    <link rel="stylesheet" href="https://unpkg.com/tabulator-tables@6.2.1/dist/css/tabulator_simple.min.css">
     <!-- Font Awesome for Icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css">
     <script src="https://unpkg.com/lineupjs/build/LineUpJS.js"></script>
+    <script src="https://unpkg.com/tabulator-tables@6.2.1/dist/js/tabulator.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/papaparse/papaparse.min.js"></script>
     <!-- SandDance dependencies (Vega pinned to v5.22 for SandDance v4 compatibility) -->
     <script src="https://cdn.jsdelivr.net/npm/vega@5.22/build/vega.min.js" charset="utf-8"></script>
@@ -85,6 +88,15 @@
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">Try Demo Data</span>
                                 <span class="dropdown-item-sub">Load sample dataset to explore</span>
+                            </div>
+                        </div>
+                    </button>
+                    <button id="open-data-view-btn" class="dropdown-item" disabled title="Transform, rename, and edit columns (Data View Table)">
+                        <div class="dropdown-item-content">
+                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-table-columns"></i></div>
+                            <div class="dropdown-item-text-group">
+                                <span class="dropdown-item-label">Transform &amp; Edit Columns</span>
+                                <span class="dropdown-item-sub">Rename, cast types, drop, and add columns</span>
                             </div>
                         </div>
                     </button>
@@ -1863,6 +1875,94 @@
             </div>
             <div class="modal-footer">
                 <button id="ok-imprint-modal-btn" class="button">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Data View & Preparation Modal (Power-Query Style) -->
+    <div id="data-view-modal" class="modal hidden">
+        <div class="modal-content dataview-modal-content">
+            <!-- Modal Header -->
+            <div class="dataview-header">
+                <div class="dataview-header-brand">
+                    <i class="fa-solid fa-table-columns text-primary-icon-md"></i>
+                    <div>
+                        <div class="dataview-title-row">
+                            <h2>Data View &amp; Preparation</h2>
+                            <span id="dataview-stats-badge" class="dataview-badge">Sample preview (1,000 rows)</span>
+                        </div>
+                        <p class="modal-header-subtitle">Inspect schema, rename, cast types, drop, or compute new columns via DuckDB</p>
+                    </div>
+                </div>
+                <div class="dataview-header-actions">
+                    <button id="close-data-view-modal-btn" class="modal-close-btn" title="Close (Esc)"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+            </div>
+
+            <!-- Staging Action Ribbon -->
+            <div class="dataview-ribbon">
+                <div class="dataview-ribbon-left">
+                    <button id="dataview-add-col-toggle-btn" class="button icon-button dataview-btn-sm" type="button" title="Add calculated column via SQL formula">
+                        <i class="fa-solid fa-plus"></i><span>Add Column</span>
+                    </button>
+                    <div class="dataview-search-wrap">
+                        <i class="fa-solid fa-magnifying-glass dataview-search-icon"></i>
+                        <input type="text" id="dataview-search-input" class="dataview-search-field" placeholder="Filter sample rows..." aria-label="Filter sample rows">
+                        <button id="dataview-clear-search-btn" class="dataview-search-clear hidden" title="Clear filter"><i class="fa-solid fa-xmark"></i></button>
+                    </div>
+                    <button id="dataview-undo-btn" class="button icon-button dataview-btn-sm" type="button" disabled title="Undo last transformation">
+                        <i class="fa-solid fa-rotate-left"></i><span>Undo</span>
+                    </button>
+                    <button id="dataview-reset-btn" class="button icon-button dataview-btn-sm" type="button" disabled title="Reset all transformations">
+                        <i class="fa-solid fa-arrow-rotate-left"></i><span>Reset</span>
+                    </button>
+                </div>
+                <div class="dataview-ribbon-right">
+                    <span id="dataview-staged-steps-pill" class="dataview-steps-pill">0 staged changes</span>
+                </div>
+            </div>
+
+            <!-- Collapsible Formula Bar -->
+            <div id="dataview-formula-bar" class="dataview-formula-bar hidden">
+                <div class="dataview-formula-inputs">
+                    <div class="dataview-input-group name-group">
+                        <label for="dataview-new-col-name">New Column:</label>
+                        <input type="text" id="dataview-new-col-name" placeholder="e.g. total_price" class="input-text">
+                    </div>
+                    <div class="dataview-input-group expr-group">
+                        <label for="dataview-sql-expr"><span class="sql-fx">fx</span> Expression:</label>
+                        <input type="text" id="dataview-sql-expr" placeholder='e.g. "price" * "quantity" or UPPER("name")' class="input-text">
+                    </div>
+                    <button id="dataview-apply-col-btn" class="button primary dataview-btn-sm" type="button">
+                        <i class="fa-solid fa-check"></i><span>Add Column</span>
+                    </button>
+                </div>
+                <div id="dataview-formula-msg" class="dataview-formula-msg hidden"></div>
+            </div>
+
+            <!-- Cast Warning Banner -->
+            <div id="dataview-cast-warning-banner" class="dataview-warning-banner hidden">
+                <i class="fa-solid fa-triangle-exclamation"></i>
+                <span id="dataview-cast-warning-text"></span>
+            </div>
+
+            <!-- Virtual Grid Viewport -->
+            <div class="dataview-grid-viewport">
+                <div id="dataview-tabulator-table"></div>
+            </div>
+
+            <!-- Footer Action Bar -->
+            <div class="dataview-footer">
+                <div id="dataview-footer-summary" class="dataview-footer-summary">No unapplied changes.</div>
+                <div class="dataview-footer-actions">
+                    <button id="dataview-export-csv-btn" class="button" type="button" title="Download transformed data as CSV">
+                        <i class="fa-solid fa-file-arrow-down"></i><span>Export CSV</span>
+                    </button>
+                    <button id="dataview-cancel-btn" class="button" type="button">Discard &amp; Close</button>
+                    <button id="dataview-apply-btn" class="button primary" type="button">
+                        <i class="fa-solid fa-check"></i><span>Apply Changes to Dataset</span>
+                    </button>
+                </div>
             </div>
         </div>
     </div>
