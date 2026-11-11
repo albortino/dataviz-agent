@@ -6490,21 +6490,77 @@ label.modal-section-label,
     font-weight: var(--fw-semi);
 }
 
+.dataview-ai-ribbon-btn {
+    border-color: var(--badge-vega-border) !important;
+    background: var(--c-primary-soft) !important;
+    color: var(--c-primary) !important;
+}
+
+.dataview-ai-ribbon-btn:hover {
+    background: #dbeafe !important;
+    color: var(--c-primary-hover) !important;
+}
+
 /* Collapsible Formula Bar */
 .dataview-formula-bar {
-    padding: 10px 24px;
+    padding: 12px 24px;
     background: var(--c-surface);
     border-bottom: 1px solid var(--c-border);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
     flex-shrink: 0;
+}
+
+.dataview-formula-bar-header {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+}
+
+.dataview-mode-tabs {
+    display: inline-flex;
+    align-items: center;
+    background: var(--c-raised);
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-full);
+    padding: 2px;
+}
+
+.dataview-mode-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 12px;
+    font-size: var(--fs-12);
+    font-weight: var(--fw-med);
+    color: var(--c-muted);
+    background: transparent;
+    border: none;
+    border-radius: var(--r-full);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.dataview-mode-tab:hover {
+    color: var(--c-ink);
+}
+
+.dataview-mode-tab.active {
+    background: var(--c-surface);
+    color: var(--c-primary);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    font-weight: var(--fw-semi);
 }
 
 .dataview-formula-inputs {
     display: flex;
     align-items: center;
     gap: 14px;
+}
+
+.dataview-formula-inputs.hidden {
+    display: none !important;
 }
 
 .dataview-input-group {
@@ -6545,6 +6601,19 @@ label.modal-section-label,
     height: 34px;
     font-size: var(--fs-13);
     font-family: var(--font-mono, monospace);
+    padding: 0 12px;
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-sm);
+}
+
+.dataview-input-group.ai-group {
+    flex: 1;
+}
+
+.dataview-input-group.ai-group input {
+    width: 100%;
+    height: 34px;
+    font-size: var(--fs-13);
     padding: 0 12px;
     border: 1px solid var(--c-border);
     border-radius: var(--r-sm);

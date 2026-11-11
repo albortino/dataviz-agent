@@ -1903,7 +1903,10 @@
             <div class="dataview-ribbon">
                 <div class="dataview-ribbon-left">
                     <button id="dataview-add-col-toggle-btn" class="button icon-button" type="button" title="Add calculated column via SQL formula">
-                        <i class="fa-solid fa-plus"></i><span>Add Column</span>
+                        <i class="fa-solid fa-calculator"></i><span>SQL Column</span>
+                    </button>
+                    <button id="dataview-ai-toggle-btn" class="button icon-button dataview-ai-ribbon-btn" type="button" title="Generate calculated column with AI assistant">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i><span>AI Column</span>
                     </button>
                     <div class="dataview-search-wrap">
                         <i class="fa-solid fa-magnifying-glass dataview-search-icon"></i>
@@ -1922,9 +1925,21 @@
                 </div>
             </div>
 
-            <!-- Collapsible Formula Bar -->
+            <!-- Collapsible Formula & AI Bar -->
             <div id="dataview-formula-bar" class="dataview-formula-bar hidden">
-                <div class="dataview-formula-inputs">
+                <div class="dataview-formula-bar-header">
+                    <div class="dataview-mode-tabs">
+                        <button type="button" id="dataview-tab-sql" class="dataview-mode-tab active">
+                            <span class="sql-fx">fx</span> SQL Formula
+                        </button>
+                        <button type="button" id="dataview-tab-ai" class="dataview-mode-tab">
+                            <i class="fa-solid fa-wand-magic-sparkles"></i> AI Assistant
+                        </button>
+                    </div>
+                </div>
+
+                <!-- SQL Pane -->
+                <div id="dataview-pane-sql" class="dataview-formula-inputs">
                     <div class="dataview-input-group name-group">
                         <label for="dataview-new-col-name">New Column:</label>
                         <input type="text" id="dataview-new-col-name" placeholder="e.g. total_price" class="input-text">
@@ -1933,10 +1948,22 @@
                         <label for="dataview-sql-expr"><span class="sql-fx">fx</span> Expression:</label>
                         <input type="text" id="dataview-sql-expr" placeholder='e.g. "price" * "quantity" or UPPER("name")' class="input-text">
                     </div>
-                    <button id="dataview-apply-col-btn" class="button primary dataview-btn-sm" type="button">
+                    <button id="dataview-apply-col-btn" class="button primary" type="button">
                         <i class="fa-solid fa-check"></i><span>Add Column</span>
                     </button>
                 </div>
+
+                <!-- AI Pane -->
+                <div id="dataview-pane-ai" class="dataview-formula-inputs hidden">
+                    <div class="dataview-input-group ai-group">
+                        <label for="dataview-ai-prompt-input"><i class="fa-solid fa-wand-magic-sparkles text-primary-icon"></i> Prompt:</label>
+                        <input type="text" id="dataview-ai-prompt-input" placeholder='e.g. "Calculate 15% discount on price", "Extract domain from email", "Classify age into child/adult/senior"' class="input-text">
+                    </div>
+                    <button id="dataview-ai-generate-btn" class="button primary" type="button">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i><span>Generate &amp; Add</span>
+                    </button>
+                </div>
+
                 <div id="dataview-formula-msg" class="dataview-formula-msg hidden"></div>
             </div>
 

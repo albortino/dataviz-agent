@@ -6,6 +6,7 @@
  */
 
 import { duckdbEngine, tableToObjects, sanitizeSqlDivision } from './duckdb-engine.js';
+import { fetchAiDiagram, withButtonSpinner } from './studio-utils.js';
 
 export class DataViewManager {
     constructor() {
@@ -21,10 +22,17 @@ export class DataViewManager {
         this.searchInput = null;
         this.clearSearchBtn = null;
         this.addColToggleBtn = null;
+        this.aiToggleBtn = null;
         this.formulaBar = null;
+        this.tabSql = null;
+        this.tabAi = null;
+        this.paneSql = null;
+        this.paneAi = null;
         this.newColNameInput = null;
         this.sqlExprInput = null;
         this.applyColBtn = null;
+        this.aiPromptInput = null;
+        this.aiGenerateBtn = null;
         this.formulaMsg = null;
         this.statsBadge = null;
         this.stagedStepsPill = null;
@@ -36,6 +44,7 @@ export class DataViewManager {
         this.undoHistory = []; // List of SQL sequences to re-materialize
         this.originalRowCount = 0;
         this.activeFilter = '';
+        this.activeMode = 'sql'; // 'sql' or 'ai'
     }
 
     init() {
@@ -50,10 +59,17 @@ export class DataViewManager {
         this.searchInput = document.getElementById('dataview-search-input');
         this.clearSearchBtn = document.getElementById('dataview-clear-search-btn');
         this.addColToggleBtn = document.getElementById('dataview-add-col-toggle-btn');
+        this.aiToggleBtn = document.getElementById('dataview-ai-toggle-btn');
         this.formulaBar = document.getElementById('dataview-formula-bar');
+        this.tabSql = document.getElementById('dataview-tab-sql');
+        this.tabAi = document.getElementById('dataview-tab-ai');
+        this.paneSql = document.getElementById('dataview-pane-sql');
+        this.paneAi = document.getElementById('dataview-pane-ai');
         this.newColNameInput = document.getElementById('dataview-new-col-name');
         this.sqlExprInput = document.getElementById('dataview-sql-expr');
         this.applyColBtn = document.getElementById('dataview-apply-col-btn');
+        this.aiPromptInput = document.getElementById('dataview-ai-prompt-input');
+        this.aiGenerateBtn = document.getElementById('dataview-ai-generate-btn');
         this.formulaMsg = document.getElementById('dataview-formula-msg');
         this.statsBadge = document.getElementById('dataview-stats-badge');
         this.stagedStepsPill = document.getElementById('dataview-staged-steps-pill');
@@ -77,16 +93,60 @@ export class DataViewManager {
         if (this.addColToggleBtn) {
             this.addColToggleBtn.addEventListener('click', () => {
                 if (this.formulaBar) {
-                    this.formulaBar.classList.toggle('hidden');
-                    if (!this.formulaBar.classList.contains('hidden') && this.newColNameInput) {
-                        this.newColNameInput.focus();
+                    const isHidden = this.formulaBar.classList.contains('hidden');
+                    if (isHidden || this.activeMode !== 'sql') {
+                        this.setFormulaMode('sql');
+                        this.formulaBar.classList.remove('hidden');
+                        if (this.newColNameInput) this.newColNameInput.focus();
+                    } else {
+                        this.formulaBar.classList.add('hidden');
                     }
                 }
             });
         }
 
+        if (this.aiToggleBtn) {
+            this.aiToggleBtn.addEventListener('click', () => {
+                if (this.formulaBar) {
+                    const isHidden = this.formulaBar.classList.contains('hidden');
+                    if (isHidden || this.activeMode !== 'ai') {
+                        this.setFormulaMode('ai');
+                        this.formulaBar.classList.remove('hidden');
+                        if (this.aiPromptInput) this.aiPromptInput.focus();
+                    } else {
+                        this.formulaBar.classList.add('hidden');
+                    }
+                }
+            });
+        }
+
+        if (this.tabSql) this.tabSql.addEventListener('click', () => this.setFormulaMode('sql'));
+        if (this.tabAi) this.tabAi.addEventListener('click', () => this.setFormulaMode('ai'));
+
         if (this.applyColBtn) {
             this.applyColBtn.addEventListener('click', () => this.handleAddCalculatedColumn());
+        }
+
+        if (this.aiGenerateBtn) {
+            this.aiGenerateBtn.addEventListener('click', () => this.handleGenerateAiColumn());
+        }
+
+        if (this.sqlExprInput) {
+            this.sqlExprInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    this.handleAddCalculatedColumn();
+                }
+            });
+        }
+
+        if (this.aiPromptInput) {
+            this.aiPromptInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    this.handleGenerateAiColumn();
+                }
+            });
         }
 
         if (this.searchInput) {
@@ -114,6 +174,21 @@ export class DataViewManager {
                 this.handleCancel();
             }
         });
+    }
+
+    setFormulaMode(mode) {
+        this.activeMode = mode;
+        if (this.tabSql) this.tabSql.classList.toggle('active', mode === 'sql');
+        if (this.tabAi) this.tabAi.classList.toggle('active', mode === 'ai');
+        if (this.paneSql) this.paneSql.classList.toggle('hidden', mode !== 'sql');
+        if (this.paneAi) this.paneAi.classList.toggle('hidden', mode !== 'ai');
+        this.showFormulaMsg('', 'info');
+
+        if (mode === 'sql' && this.newColNameInput) {
+            this.newColNameInput.focus();
+        } else if (mode === 'ai' && this.aiPromptInput) {
+            this.aiPromptInput.focus();
+        }
     }
 
     enable() {
@@ -439,6 +514,92 @@ export class DataViewManager {
             await this.refreshGrid();
         } catch (err) {
             this.showFormulaMsg(`Execution failed: ${err.message}`, 'error');
+        }
+    }
+
+    async handleGenerateAiColumn() {
+        const userPrompt = this.aiPromptInput ? this.aiPromptInput.value.trim() : '';
+        if (!userPrompt) {
+            this.showFormulaMsg('Please enter an instruction for the AI (e.g. "Calculate 15% discount on price").', 'error');
+            return;
+        }
+
+        try {
+            const schema = await this.getStagingSchema();
+            const schemaList = schema.map(c => `"${c.name}" (${c.type})`).join(', ');
+
+            const systemPrompt = `You are a DuckDB SQL scalar expression generator for tabular data preparation.
+Dataset columns available: ${schemaList}
+
+User instruction: "${userPrompt}"
+
+Generate a valid DuckDB SQL scalar expression and a suggested clean column name to compute this calculated column.
+Return ONLY valid JSON wrapped in a \`\`\`json ... \`\`\` code block with this exact shape:
+{
+  "column_name": "suggested_clean_name",
+  "expression": "scalar DuckDB SQL expression"
+}
+
+Rules:
+1. "expression" must be a scalar expression suitable for evaluation inside: SELECT *, (<expression>) AS "column_name" FROM table.
+2. Quote all column references with double quotes (e.g. "price" * 0.85, UPPER("name"), COALESCE("tax", 0)).
+3. Use standard DuckDB SQL functions (e.g. TRY_CAST, COALESCE, CONCAT, CASE WHEN, ROUND, date_diff).
+4. Do NOT output any markdown, explanations, or conversational filler outside the \`\`\`json fence.`;
+
+            await withButtonSpinner(this.aiGenerateBtn, async () => {
+                const raw = await fetchAiDiagram({
+                    systemPrompt,
+                    sampleData: [],
+                    codeRegex: /```(?:json)?\s*([\s\S]*?)\s*```/i
+                });
+
+                let parsed = null;
+                try {
+                    parsed = JSON.parse(raw);
+                } catch {
+                    const match = String(raw).match(/\{[\s\S]*\}/);
+                    if (match) parsed = JSON.parse(match[0]);
+                }
+
+                if (!parsed || !parsed.expression) {
+                    throw new Error('AI did not return a valid expression: ' + String(raw).slice(0, 80));
+                }
+
+                const colName = (parsed.column_name || 'ai_calc_col').trim().replace(/[^a-zA-Z0-9_]/g, '_');
+                const sqlExpr = sanitizeSqlDivision(parsed.expression.trim());
+
+                // Pre-execution validation check
+                const testSql = `SELECT *, (${sqlExpr}) AS "${colName.replace(/"/g, '""')}" FROM ${this.stagingTable} LIMIT 1;`;
+                await duckdbEngine.query(testSql);
+
+                // Execute & add to staging table
+                await this.recordSnapshot();
+                const addSql = `
+                    CREATE OR REPLACE TABLE ${this.stagingTable} AS 
+                    SELECT *, (${sqlExpr}) AS "${colName.replace(/"/g, '""')}" 
+                    FROM ${this.stagingTable};
+                `;
+                await duckdbEngine.query(addSql);
+
+                this.stagedSteps.push({
+                    type: 'add',
+                    description: `AI: Add "${colName}" = ${sqlExpr}`,
+                    sql: addSql
+                });
+
+                // Populate SQL inputs so the user has full transparency and can edit if desired
+                if (this.newColNameInput) this.newColNameInput.value = colName;
+                if (this.sqlExprInput) this.sqlExprInput.value = sqlExpr;
+                if (this.aiPromptInput) this.aiPromptInput.value = '';
+
+                this.showFormulaMsg(`AI successfully added column "${colName}": ${sqlExpr}`, 'info');
+
+                this.updateStagedUI();
+                await this.refreshGrid();
+            });
+        } catch (err) {
+            console.error('AI column generation failed:', err);
+            this.showFormulaMsg(`AI generation failed: ${err.message}`, 'error');
         }
     }
 
