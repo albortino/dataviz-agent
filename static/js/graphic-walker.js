@@ -22,7 +22,16 @@ export class GraphicWalkerManager {
     }
 
     init() {
-        // Prepare DOM containers if needed
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            window.addEventListener('session:view-changed', () => {
+                // Re-render with new session view if visible, or mark dirty
+                if (this.container && !this.container.classList.contains('hidden')) {
+                    this.render();
+                } else {
+                    this.hasRenderedData = false;
+                }
+            });
+        }
     }
 
     /**

@@ -23,6 +23,9 @@ import { SettingsManager } from './js/settings.js';
 import { CanvasManager } from './js/canvas.js';
 import { DataViewManager } from './js/data-view-table.js';
 import { exportSession, validateDatasetForSession, restoreSessionState } from './js/session.js';
+import { CohortDriverEngine } from './js/cohort-driver.js';
+import { JupyterBridge } from './js/jupyter-bridge.js';
+import { ReportExporter } from './js/report-exporter.js';
 
 const isInternalColumn = c => c === 'GL_ORDINAL' || c === '_unit_id' || (typeof c === 'string' && c.startsWith('__'));
 
@@ -92,6 +95,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const dummyDataButton = document.getElementById('dummy-data-btn');
     const resetButton = document.getElementById('reset-btn');
     const exportSessionBtn = document.getElementById('export-session-btn');
+    const exportReportBtn = document.getElementById('export-report-btn');
+    const copilotFloatingToggle = document.getElementById('copilot-floating-toggle');
+    const copilotFloatingHud = document.getElementById('copilot-floating-hud');
     const loadSessionBtn = document.getElementById('load-session-btn');
     const emptyLoadSessionBtn = document.getElementById('empty-load-session-btn');
     const settingsExportSessionBtn = document.getElementById('settings-export-session-btn');
@@ -317,6 +323,90 @@ document.addEventListener('DOMContentLoaded', () => {
         updateDatasetIndicator(currentDatasetName, data.length);
     });
 
+    // Workbench Copilot: In-Browser Cohort Driver, BYOC Jupyter Bridge, & Analytical Report Exporter
+    const cohortDriver = new CohortDriverEngine(duckdbEngine);
+    const jupyterBridge = new JupyterBridge(duckdbEngine);
+    const reportExporter = new ReportExporter(duckdbEngine, {
+        getCanvasItems: () => (canvasMgr && typeof canvasMgr.exportState === 'function' ? (canvasMgr.exportState()?.cards || []) : [])
+    });
+
+    if (copilotFloatingToggle && copilotFloatingHud) {
+        copilotFloatingToggle.addEventListener('click', () => {
+            copilotFloatingHud.classList.toggle('hidden');
+        });
+    }
+
+    if (exportReportBtn) {
+        exportReportBtn.addEventListener('click', async () => {
+            try {
+                await reportExporter.downloadReport({
+                    datasetName: currentDatasetName
+                });
+            } catch (err) {
+                console.error('Failed to export analytical report:', err);
+                alert(`Failed to export report: ${err.message}`);
+            }
+        });
+    }
+
+    // Wire SandDance selection events to CohortDriver HUD
+    window.addEventListener('sanddance:selection', async (e) => {
+        const records = e.detail?.selectedRecords || [];
+        const count = e.detail?.count || records.length;
+        if (!count || records.length === 0) {
+            if (copilotFloatingHud) copilotFloatingHud.classList.add('hidden');
+            if (copilotFloatingToggle) copilotFloatingToggle.classList.add('hidden');
+            return;
+        }
+
+        if (copilotFloatingToggle) copilotFloatingToggle.classList.remove('hidden');
+
+        // Extract row identifiers or indices
+        const selectedRowIds = records.map((r, idx) => {
+            if (r.row_id !== undefined) return r.row_id;
+            if (r._unit_id !== undefined) return r._unit_id;
+            if (r.id !== undefined) return r.id;
+            if (r.GL_ORDINAL !== undefined) return r.GL_ORDINAL;
+            return idx;
+        });
+
+        try {
+            const drivers = await cohortDriver.analyzeCohort({ selectedRowIds });
+            const card = cohortDriver.renderCard(drivers, {
+                onBranch: async (topDrivers) => {
+                    const cohortName = `v_cohort_${Date.now()}`;
+                    const whereClause = `rowid IN (${selectedRowIds.join(',')})`;
+                    await duckdbEngine.createCohortView(cohortName, duckdbEngine.activeViewName || 'dataset', whereClause);
+                    await duckdbEngine.switchActiveView(cohortName);
+                    alert(`Branched active analysis to virtual cohort view: ${cohortName}`);
+                },
+                onFilter: (topDrivers) => {
+                    showLineup();
+                },
+                onPin: (topDrivers) => {
+                    const summary = topDrivers.map(d => d.summaryText).join('\n');
+                    window.dispatchEvent(new CustomEvent('canvas:pin', {
+                        detail: {
+                            type: 'markdown',
+                            title: `Cohort Drivers (${records.length} items)`,
+                            payload: {
+                                text: `### Top Statistical Drivers\n\n${summary}`
+                            }
+                        }
+                    }));
+                }
+            });
+
+            if (copilotFloatingHud) {
+                copilotFloatingHud.innerHTML = '';
+                copilotFloatingHud.appendChild(card);
+                copilotFloatingHud.classList.remove('hidden');
+            }
+        } catch (err) {
+            console.error('[CohortDriver] Statistical contrast evaluation failed:', err);
+        }
+    });
+
     // Loading State Toggle
     const toggleLoading = (show) => {
         const buttons = [uploadButton, dummyDataButton, resetButton];
@@ -372,6 +462,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (resetButton) resetButton.disabled = true;
         if (exportSessionBtn) exportSessionBtn.disabled = true;
+        if (exportReportBtn) exportReportBtn.disabled = true;
+        if (copilotFloatingToggle) copilotFloatingToggle.classList.add('hidden');
+        if (copilotFloatingHud) copilotFloatingHud.classList.add('hidden');
         if (settingsExportSessionBtn) settingsExportSessionBtn.disabled = true;
         dataViewMgr.disable();
         updateDatasetIndicator(null);
@@ -886,6 +979,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (resetButton) resetButton.disabled = false;
         if (exportSessionBtn) exportSessionBtn.disabled = false;
+        if (exportReportBtn) exportReportBtn.disabled = false;
         if (settingsExportSessionBtn) settingsExportSessionBtn.disabled = false;
         dataViewMgr.enable();
         updateDatasetIndicator(currentDatasetName, data ? data.length : 0);
@@ -927,24 +1021,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 lineupInstance = lineupMgr.getInstance();
             }
 
-            // Restore active view or default to LineUp
-            if (showGraphicwalkerBtn && showGraphicwalkerBtn.classList.contains('active')) {
-                showGraphicWalker();
-            } else if (showSanddanceBtn && showSanddanceBtn.classList.contains('active')) {
-                showSanddance();
-            } else if (plotsPrimaryBtn && plotsPrimaryBtn.classList.contains('active')) {
-                if (activePlotType === 'sankey') {
-                    showSankey();
-                } else if (activePlotType === 'mermaid') {
-                    showMermaid();
-                } else {
-                    showVega();
-                }
-            } else if (showAgentBtn && showAgentBtn.classList.contains('active')) {
-                showAgent();
-            } else {
-                showLineup();
-            }
+            // Primary active landing view on data load is always LineUp
+            showLineup();
 
             toggleLoading(false);
         }, 50);

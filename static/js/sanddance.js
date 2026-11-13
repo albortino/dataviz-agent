@@ -126,17 +126,20 @@ export class SandDanceManager {
     updateSelectionButtons(search) {
         if (!this.panelContainer || !this.viewer) return;
         let hasSelection = false;
+        let selectedRecords = [];
         try {
             const sel = search || (typeof this.viewer.getSelection === 'function' ? this.viewer.getSelection() : null);
             if (sel) {
-                if (Array.isArray(sel.search)) {
-                    hasSelection = sel.search.length > 0;
+                if (Array.isArray(sel.selectedData) && sel.selectedData.length > 0) {
+                    hasSelection = true;
+                    selectedRecords = sel.selectedData;
+                } else if (Array.isArray(sel.search) && sel.search.length > 0) {
+                    hasSelection = true;
                 } else if (sel.search) {
                     hasSelection = true;
-                } else if (Array.isArray(sel)) {
-                    hasSelection = sel.length > 0;
-                } else if (sel.selectedData && Array.isArray(sel.selectedData)) {
-                    hasSelection = sel.selectedData.length > 0;
+                } else if (Array.isArray(sel) && sel.length > 0) {
+                    hasSelection = true;
+                    selectedRecords = sel;
                 } else if (sel.active) {
                     hasSelection = true;
                 }
@@ -150,6 +153,13 @@ export class SandDanceManager {
                 btn.disabled = !hasSelection;
             }
         });
+
+        // Broadcast selection to CohortDriver / Copilot HUD
+        if (hasSelection && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('sanddance:selection', {
+                detail: { selectedRecords, count: selectedRecords.length }
+            }));
+        }
     }
 
     setupPanelObserver() {
@@ -787,6 +797,7 @@ export class SandDanceManager {
         }
 
         try {
+            const startTime = performance.now();
             let p;
             if (typeof viewer.load === 'function') {
                 p = viewer.load({ insight }, renderData);
@@ -794,16 +805,27 @@ export class SandDanceManager {
                 p = viewer.render({ insight }, renderData);
             }
 
+            const onFinish = () => {
+                this.hasRenderedData = true;
+                this.relocatePanel();
+                const elapsed = performance.now() - startTime;
+                const gpuBadge = document.getElementById('sanddance-gpu-indicator');
+                if (gpuBadge) {
+                    if (renderData.length >= 100000 && elapsed > 45) {
+                        gpuBadge.classList.remove('hidden');
+                        gpuBadge.innerHTML = `<i class="fa-solid fa-microchip"></i> High GPU Load (${Math.round(elapsed)}ms, ${renderData.length.toLocaleString()} points)`;
+                    } else {
+                        gpuBadge.classList.add('hidden');
+                    }
+                }
+            };
+
             if (p && typeof p.then === 'function') {
-                p.then(() => {
-                    this.hasRenderedData = true;
-                    this.relocatePanel();
-                }).catch(renderErr => {
+                p.then(onFinish).catch(renderErr => {
                     console.warn("SandDance render notice:", renderErr);
                 });
             } else {
-                this.hasRenderedData = true;
-                this.relocatePanel();
+                onFinish();
             }
         } catch (renderErr) {
             console.error("SandDance render error:", renderErr);

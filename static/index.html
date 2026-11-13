@@ -91,12 +91,14 @@
                             </div>
                         </div>
                     </button>
-                    <button id="open-data-view-btn" class="dropdown-item" disabled title="Transform, rename, and edit columns (Data View Table)">
+                    <div class="dropdown-divider"></div>
+                    <button id="open-data-view-btn" class="dropdown-item" disabled
+                        title="Transform, rename, and edit columns (Data View Table)">
                         <div class="dropdown-item-content">
                             <div class="dropdown-item-icon-box"><i class="fa-solid fa-table-columns"></i></div>
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">Transform &amp; Edit Columns</span>
-                                <span class="dropdown-item-sub">Rename, cast types, drop, and add columns</span>
+                                <span class="dropdown-item-sub">Rename and alter columns, cast types</span>
                             </div>
                         </div>
                     </button>
@@ -222,6 +224,15 @@
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">Export Session (.json)</span>
                                 <span class="dropdown-item-sub">Download data, charts &amp; state</span>
+                            </div>
+                        </div>
+                    </button>
+                    <button id="export-report-btn" class="dropdown-item" title="Export Analytical Memo for Coding Assistants">
+                        <div class="dropdown-item-content">
+                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-file-lines"></i></div>
+                            <div class="dropdown-item-text-group">
+                                <span class="dropdown-item-label">Export Memo (REPORT.md)</span>
+                                <span class="dropdown-item-sub">Analytical brief &amp; prompt for coding agents</span>
                             </div>
                         </div>
                     </button>
@@ -435,6 +446,7 @@
                 </div>
                 <div class="sanddance-main-layout">
                     <div id="sanddance-canvas-wrapper">
+                        <div id="sanddance-gpu-indicator" class="sanddance-gpu-indicator hidden"></div>
                         <div id="sanddance-root"></div>
                     </div>
                     <div id="sanddance-toolbar" class="controls-sidebar">
@@ -502,7 +514,9 @@
                                     <i class="fa-solid fa-circle-info"></i>
                                     <div class="sanddance-no-id-content">
                                         <span class="sanddance-no-id-title">No ID Column Found</span>
-                                        <p class="sanddance-no-id-text">Number of distinct values &ne; number of rows in all columns. The <strong>Disaggregate</strong> by column value option should be taken.</p>
+                                        <p class="sanddance-no-id-text">Number of distinct values &ne; number of rows in
+                                            all columns. The <strong>Disaggregate</strong> by column value option should
+                                            be taken.</p>
                                     </div>
                                 </div>
                                 <label class="checkbox-label checkbox-label-compact" for="sanddance-disaggregate-check"
@@ -709,7 +723,8 @@
                                     <button id="sankey-add-text-btn" class="button icon-button"
                                         title="Add Text Annotation to Canvas"><i class="fa-solid fa-font"></i><span>Add
                                             Text</span></button>
-                                    <button id="sankey-pin-canvas-btn" class="button icon-button" title="Pin flow diagram to Insight Canvas">
+                                    <button id="sankey-pin-canvas-btn" class="button icon-button"
+                                        title="Pin flow diagram to Insight Canvas">
                                         <i class="fa-solid fa-thumbtack"></i><span>Pin to Canvas</span>
                                     </button>
                                 </div>
@@ -882,7 +897,8 @@
                                     title="Use AI Agent to generate Mermaid diagram from dataset structure">
                                     <i class="fa-solid fa-wand-magic-sparkles"></i><span>AI Generate</span>
                                 </button>
-                                <button id="mermaid-pin-canvas-btn" class="button icon-button" title="Pin diagram to Insight Canvas">
+                                <button id="mermaid-pin-canvas-btn" class="button icon-button"
+                                    title="Pin diagram to Insight Canvas">
                                     <i class="fa-solid fa-thumbtack"></i><span>Pin to Canvas</span>
                                 </button>
                                 <button id="mermaid-demo-btn" class="button icon-button"
@@ -1208,7 +1224,8 @@
                                     title="Use AI Agent to generate or transform Vega-Lite chart">
                                     <i class="fa-solid fa-wand-magic-sparkles"></i><span>AI Generate</span>
                                 </button>
-                                <button id="vega-pin-canvas-btn" class="button icon-button" title="Pin chart to Insight Canvas">
+                                <button id="vega-pin-canvas-btn" class="button icon-button"
+                                    title="Pin chart to Insight Canvas">
                                     <i class="fa-solid fa-thumbtack"></i><span>Pin to Canvas</span>
                                 </button>
                                 <button id="vega-demo-btn" class="button icon-button"
@@ -1261,16 +1278,19 @@
                     <button id="canvas-add-note-btn" class="icon-button copilot-header-btn" title="Add Text">
                         <i class="fa-solid fa-font"></i><span>Text</span>
                     </button>
-                    <button id="canvas-arrange-btn" class="icon-button copilot-header-btn" title="Auto-arrange cards in grid">
+                    <button id="canvas-arrange-btn" class="icon-button copilot-header-btn"
+                        title="Auto-arrange cards in grid">
                         <i class="fa-solid fa-table-cells-large"></i><span>Tidy</span>
                     </button>
                     <button id="canvas-fit-btn" class="icon-button copilot-header-btn" title="Fit all cards in view">
                         <i class="fa-solid fa-expand"></i><span>Fit</span>
                     </button>
                     <div class="nav-separator-dot"></div>
-                    <button id="canvas-zoom-out-btn" class="icon-button copilot-header-btn" title="Zoom Out"><i class="fa-solid fa-minus"></i></button>
+                    <button id="canvas-zoom-out-btn" class="icon-button copilot-header-btn" title="Zoom Out"><i
+                            class="fa-solid fa-minus"></i></button>
                     <span id="canvas-zoom-level" class="canvas-zoom-text">100%</span>
-                    <button id="canvas-zoom-in-btn" class="icon-button copilot-header-btn" title="Zoom In"><i class="fa-solid fa-plus"></i></button>
+                    <button id="canvas-zoom-in-btn" class="icon-button copilot-header-btn" title="Zoom In"><i
+                            class="fa-solid fa-plus"></i></button>
                 </div>
                 <div id="canvas-world"></div>
             </div>
@@ -1298,8 +1318,7 @@
                         title="Previous conversations">
                         <i class="fa-solid fa-message"></i>
                     </button>
-                    <button type="button" id="chat-clear-btn" class="copilot-action-btn"
-                        title="New conversation">
+                    <button type="button" id="chat-clear-btn" class="copilot-action-btn" title="New conversation">
                         <i class="fa-solid fa-pen-to-square"></i>
                     </button>
                 </div>
@@ -1571,11 +1590,14 @@
                 </div>
             </div>
             <div class="modal-body">
-                <p style="margin-bottom: 0.75rem; color: var(--c-text);">Are you sure you want to reset the dataset? This will discard your current working state:</p>
-                <ul class="reset-effects-list" style="margin: 0; padding-left: 1.25rem; font-size: 0.85rem; color: var(--c-text-muted); display: flex; flex-direction: column; gap: 0.35rem;">
+                <p style="margin-bottom: 0.75rem; color: var(--c-text);">Are you sure you want to reset the dataset?
+                    This will discard your current working state:</p>
+                <ul class="reset-effects-list"
+                    style="margin: 0; padding-left: 1.25rem; font-size: 0.85rem; color: var(--c-text-muted); display: flex; flex-direction: column; gap: 0.35rem;">
                     <li>Unload the active dataset from memory and DuckDB.</li>
                     <li>Reset all charts in Vega, Mermaid, Sankey, Graphic Walker, and SandDance.</li>
-                    <li><strong style="color: var(--c-text);">Permanently remove all pinned cards, visualizations, and notes from the Insight Canvas.</strong></li>
+                    <li><strong style="color: var(--c-text);">Permanently remove all pinned cards, visualizations, and
+                            notes from the Insight Canvas.</strong></li>
                 </ul>
             </div>
             <div class="modal-footer">
@@ -1891,32 +1913,40 @@
                             <h2>Data View &amp; Preparation</h2>
                             <span id="dataview-stats-badge" class="dataview-badge">Sample preview (1,000 rows)</span>
                         </div>
-                        <p class="modal-header-subtitle">Inspect schema, rename, cast types, drop, or compute new columns via DuckDB</p>
+                        <p class="modal-header-subtitle">Inspect schema, rename, cast types, drop, or compute new
+                            columns via DuckDB</p>
                     </div>
                 </div>
                 <div class="dataview-header-actions">
-                    <button id="close-data-view-modal-btn" class="modal-close-btn" title="Close (Esc)"><i class="fa-solid fa-xmark"></i></button>
+                    <button id="close-data-view-modal-btn" class="modal-close-btn" title="Close (Esc)"><i
+                            class="fa-solid fa-xmark"></i></button>
                 </div>
             </div>
 
             <!-- Staging Action Ribbon -->
             <div class="dataview-ribbon">
                 <div class="dataview-ribbon-left">
-                    <button id="dataview-add-col-toggle-btn" class="button icon-button" type="button" title="Add calculated column via SQL formula">
+                    <button id="dataview-add-col-toggle-btn" class="button icon-button" type="button"
+                        title="Add calculated column via SQL formula">
                         <i class="fa-solid fa-calculator"></i><span>SQL Column</span>
                     </button>
-                    <button id="dataview-ai-toggle-btn" class="button icon-button dataview-ai-ribbon-btn" type="button" title="Generate calculated column with AI assistant">
+                    <button id="dataview-ai-toggle-btn" class="button icon-button dataview-ai-ribbon-btn" type="button"
+                        title="Generate calculated column with AI assistant">
                         <i class="fa-solid fa-wand-magic-sparkles"></i><span>AI Column</span>
                     </button>
                     <div class="dataview-search-wrap">
                         <i class="fa-solid fa-magnifying-glass dataview-search-icon"></i>
-                        <input type="text" id="dataview-search-input" class="dataview-search-field" placeholder="Filter sample rows..." aria-label="Filter sample rows">
-                        <button id="dataview-clear-search-btn" class="dataview-search-clear hidden" title="Clear filter"><i class="fa-solid fa-xmark"></i></button>
+                        <input type="text" id="dataview-search-input" class="dataview-search-field"
+                            placeholder="Filter sample rows..." aria-label="Filter sample rows">
+                        <button id="dataview-clear-search-btn" class="dataview-search-clear hidden"
+                            title="Clear filter"><i class="fa-solid fa-xmark"></i></button>
                     </div>
-                    <button id="dataview-undo-btn" class="button icon-button" type="button" disabled title="Undo last transformation">
+                    <button id="dataview-undo-btn" class="button icon-button" type="button" disabled
+                        title="Undo last transformation">
                         <i class="fa-solid fa-rotate-left"></i><span>Undo</span>
                     </button>
-                    <button id="dataview-reset-btn" class="button icon-button" type="button" disabled title="Reset all transformations">
+                    <button id="dataview-reset-btn" class="button icon-button" type="button" disabled
+                        title="Reset all transformations">
                         <i class="fa-solid fa-arrow-rotate-left"></i><span>Reset</span>
                     </button>
                 </div>
@@ -1946,7 +1976,8 @@
                     </div>
                     <div class="dataview-input-group expr-group">
                         <label for="dataview-sql-expr"><span class="sql-fx">fx</span> Expression:</label>
-                        <input type="text" id="dataview-sql-expr" placeholder='e.g. "price" * "quantity" or UPPER("name")' class="input-text">
+                        <input type="text" id="dataview-sql-expr"
+                            placeholder='e.g. "price" * "quantity" or UPPER("name")' class="input-text">
                     </div>
                     <button id="dataview-apply-col-btn" class="button primary" type="button">
                         <i class="fa-solid fa-check"></i><span>Add Column</span>
@@ -1956,8 +1987,11 @@
                 <!-- AI Pane -->
                 <div id="dataview-pane-ai" class="dataview-formula-inputs hidden">
                     <div class="dataview-input-group ai-group">
-                        <label for="dataview-ai-prompt-input"><i class="fa-solid fa-wand-magic-sparkles text-primary-icon"></i> Prompt:</label>
-                        <input type="text" id="dataview-ai-prompt-input" placeholder='e.g. "Calculate 15% discount on price", "Extract domain from email", "Classify age into child/adult/senior"' class="input-text">
+                        <label for="dataview-ai-prompt-input"><i
+                                class="fa-solid fa-wand-magic-sparkles text-primary-icon"></i> Prompt:</label>
+                        <input type="text" id="dataview-ai-prompt-input"
+                            placeholder='e.g. "Calculate 15% discount on price", "Extract domain from email", "Classify age into child/adult/senior"'
+                            class="input-text">
                     </div>
                     <button id="dataview-ai-generate-btn" class="button primary" type="button">
                         <i class="fa-solid fa-wand-magic-sparkles"></i><span>Generate &amp; Add</span>
@@ -1982,7 +2016,8 @@
             <div class="dataview-footer">
                 <div id="dataview-footer-summary" class="dataview-footer-summary">No unapplied changes.</div>
                 <div class="dataview-footer-actions">
-                    <button id="dataview-export-csv-btn" class="button" type="button" title="Download transformed data as CSV">
+                    <button id="dataview-export-csv-btn" class="button" type="button"
+                        title="Download transformed data as CSV">
                         <i class="fa-solid fa-file-arrow-down"></i><span>Export CSV</span>
                     </button>
                     <button id="dataview-cancel-btn" class="button" type="button">Discard &amp; Close</button>
@@ -2003,6 +2038,12 @@
             <a href="#" id="footer-imprint-link" class="footer-link hidden">Imprint</a>
         </div>
     </footer>
+
+    <!-- Floating AI Copilot HUD & Selection Bubble -->
+    <button id="copilot-floating-toggle" class="copilot-floating-toggle hidden" title="Toggle AI Copilot HUD">
+        <i class="fa-solid fa-wand-magic-sparkles"></i>
+    </button>
+    <div id="copilot-floating-hud" class="copilot-floating-hud hidden"></div>
 
     <script type="module" src="/static/main.js?v=20261020_v6"></script>
 </body>

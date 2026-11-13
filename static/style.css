@@ -6852,3 +6852,168 @@ label.modal-section-label,
     line-height: 1;
     margin: 0;
 }
+
+/* ==========================================================================
+   Workbench Refactor: Floating Copilot HUD & Cohort Drivers
+   ========================================================================== */
+
+.copilot-floating-toggle {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--r-full);
+    background: var(--c-surface);
+    color: var(--c-primary);
+    border: 1px solid var(--c-border-strong);
+    box-shadow: var(--shadow-pop);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    z-index: 1000;
+    transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.copilot-floating-toggle:hover {
+    background: var(--c-raised);
+    color: var(--c-primary-hover);
+    border-color: var(--c-primary);
+}
+
+.copilot-floating-hud {
+    position: fixed;
+    bottom: 78px;
+    right: 24px;
+    width: 380px;
+    max-width: calc(100vw - 48px);
+    max-height: 480px;
+    overflow-y: auto;
+    background: var(--c-surface);
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-md);
+    box-shadow: var(--shadow-pop);
+    z-index: 1000;
+    padding: var(--s3);
+    animation: dropdownFadeIn var(--transition-fast);
+}
+
+.cohort-driver-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s2);
+}
+
+.cohort-driver-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: var(--s2);
+    border-bottom: 1px solid var(--c-border);
+}
+
+.cohort-driver-title {
+    font-size: var(--fs-13);
+    font-weight: var(--fw-semi);
+    color: var(--c-ink);
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+}
+
+.cohort-driver-title i {
+    color: var(--c-primary);
+}
+
+.cohort-driver-badge {
+    font-size: var(--fs-12);
+    color: var(--c-muted);
+    background: var(--c-canvas);
+    padding: 2px 6px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--c-border);
+}
+
+.cohort-driver-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s2);
+}
+
+.cohort-driver-item {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--s2);
+    font-size: var(--fs-13);
+    line-height: 1.4;
+    color: var(--c-ink);
+}
+
+.cohort-driver-rank {
+    width: 20px;
+    height: 20px;
+    border-radius: var(--r-full);
+    background: var(--c-canvas);
+    border: 1px solid var(--c-border);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: var(--fs-12);
+    font-weight: var(--fw-med);
+    color: var(--c-muted);
+    flex-shrink: 0;
+}
+
+.cohort-driver-desc {
+    flex: 1;
+}
+
+.cohort-driver-empty {
+    font-size: var(--fs-13);
+    color: var(--c-muted);
+    margin: var(--s2) 0;
+}
+
+.cohort-driver-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    margin-top: var(--s2);
+    padding-top: var(--s2);
+    border-top: 1px solid var(--c-border);
+    flex-wrap: wrap;
+}
+
+.cohort-driver-actions .button {
+    font-size: var(--fs-12);
+    height: var(--h-sm);
+    padding: 0 var(--s2);
+    border-radius: var(--r-sm);
+}
+
+.sanddance-gpu-indicator {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    background: var(--c-surface);
+    border: 1px solid var(--c-warn);
+    color: var(--c-warn);
+    font-size: var(--fs-12);
+    font-weight: var(--fw-med);
+    padding: 4px 8px;
+    border-radius: var(--r-sm);
+    box-shadow: var(--shadow-sm);
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+}
+
+#sanddance-canvas-wrapper {
+    position: relative;
+}
+

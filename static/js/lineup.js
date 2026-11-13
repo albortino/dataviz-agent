@@ -7,11 +7,12 @@
 export class LineUpManager {
     constructor(options = {}) {
         this.getData = options.getData || (() => []);
-        this.root = document.getElementById('lineup-root');
-        this.container = document.getElementById('lineup-container');
+        this.root = typeof document !== 'undefined' ? document.getElementById('lineup-root') : null;
+        this.container = typeof document !== 'undefined' ? document.getElementById('lineup-container') : null;
         this.instance = null;
         this.resizeObserver = null;
         this.resizeTimeout = null;
+        this.undoStack = [];
     }
 
     init() {
@@ -53,6 +54,127 @@ export class LineUpManager {
         } catch (err) {
             console.error('Failed to initialize LineUp:', err);
         }
+    }
+
+    /**
+     * Capture dump of current LineUp ranking state
+     */
+    dumpState() {
+        if (!this.instance) return null;
+        if (typeof this.instance.dump === 'function') {
+            return this.instance.dump();
+        } else if (this.instance.data && typeof this.instance.data.dump === 'function') {
+            return this.instance.data.dump();
+        }
+        return null;
+    }
+
+    /**
+     * Find a column descriptor by name
+     */
+    findColumn(columnName) {
+        if (!this.instance || !this.instance.data) return null;
+        const ranking = this.instance.data.getFirstRanking ? this.instance.data.getFirstRanking() : null;
+        if (!ranking || !ranking.children) return null;
+
+        // Try direct find or match by description column property
+        if (typeof ranking.find === 'function') {
+            const found = ranking.find(columnName);
+            if (found) return found;
+        }
+        return ranking.children.find(col => col.desc && (col.desc.column === columnName || col.desc.label === columnName));
+    }
+
+    /**
+     * Execute batch transaction of sorting, filtering, and grouping
+     * Wraps execution in ranking.startBatch() / endBatch() to eliminate visual DOM reflows
+     */
+    applyBatchTransaction(actions = []) {
+        if (!this.instance || !this.instance.data || actions.length === 0) return false;
+        const ranking = this.instance.data.getFirstRanking ? this.instance.data.getFirstRanking() : null;
+        if (!ranking) return false;
+
+        // Save current state for 1-click Undo
+        const prevState = this.dumpState();
+        if (prevState) {
+            this.undoStack.push(prevState);
+            if (this.undoStack.length > 30) this.undoStack.shift();
+        }
+
+        const hasBatch = typeof ranking.startBatch === 'function' && typeof ranking.endBatch === 'function';
+        if (hasBatch) {
+            ranking.startBatch();
+        }
+
+        try {
+            for (const action of actions) {
+                switch (action.type) {
+                    case 'sort': {
+                        const col = this.findColumn(action.column);
+                        if (col && typeof ranking.sortBy === 'function') {
+                            ranking.sortBy(col, action.ascending !== false);
+                        }
+                        break;
+                    }
+                    case 'filter': {
+                        const col = this.findColumn(action.column);
+                        if (col && typeof col.setFilter === 'function') {
+                            col.setFilter(action.filter !== undefined ? action.filter : null);
+                        }
+                        break;
+                    }
+                    case 'group': {
+                        const col = this.findColumn(action.column);
+                        if (col && typeof ranking.groupBy === 'function') {
+                            ranking.groupBy(col);
+                        }
+                        break;
+                    }
+                    case 'reset': {
+                        if (typeof ranking.clearSortCriteria === 'function') ranking.clearSortCriteria();
+                        if (typeof ranking.clearGroupCriteria === 'function') ranking.clearGroupCriteria();
+                        ranking.children.forEach(c => {
+                            if (typeof c.setFilter === 'function') c.setFilter(null);
+                        });
+                        break;
+                    }
+                }
+            }
+        } finally {
+            if (hasBatch) {
+                ranking.endBatch();
+            }
+            this.update();
+            this.adjustColumnWidths();
+        }
+
+        // Dispatch custom event for UI feedback / Undo toast
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('lineup:batch-applied', {
+                detail: { actions, canUndo: this.undoStack.length > 0 }
+            }));
+        }
+
+        return true;
+    }
+
+    /**
+     * Restore previous state from undo stack
+     */
+    undo() {
+        if (this.undoStack.length === 0) return false;
+        const prevDump = this.undoStack.pop();
+        if (prevDump && this.instance) {
+            if (typeof this.instance.restore === 'function') {
+                this.instance.restore(prevDump);
+            } else if (this.instance.data && typeof this.instance.data.restore === 'function') {
+                this.instance.data.restore(prevDump);
+            }
+            this.update();
+            this.adjustColumnWidths();
+            return true;
+        }
+        return false;
     }
 
     /**

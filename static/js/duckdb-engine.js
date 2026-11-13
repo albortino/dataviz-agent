@@ -97,6 +97,8 @@ export class DuckDBEngine {
         this.initPromise = null;
         this.hasTable = false;
         this.tableName = 'dataset';
+        this.activeViewName = 'dataset';
+        this.viewRegistry = new Map();
         this.isInitializing = false;
         this.lastFileName = null;
     }
@@ -228,11 +230,12 @@ export class DuckDBEngine {
     }
 
     /**
-     * Get dataset schema (column names and types)
+     * Get dataset schema (column names and types) for active view or specified view
      */
-    async getSchema() {
+    async getSchema(viewName = null) {
         if (!this.isReady()) return [];
-        const table = await this.conn.query(`PRAGMA table_info('${this.tableName}');`);
+        const target = viewName || this.activeViewName || this.tableName;
+        const table = await this.conn.query(`PRAGMA table_info('${target}');`);
         return tableToObjects(table).map(col => ({
             name: col.name,
             type: col.type
@@ -240,12 +243,124 @@ export class DuckDBEngine {
     }
 
     /**
-     * Get row count
+     * Get row count for active view or specified view
      */
-    async getRowCount() {
+    async getRowCount(viewName = null) {
         if (!this.isReady()) return 0;
-        const res = await this.conn.query(`SELECT COUNT(*) as cnt FROM ${this.tableName};`);
+        const target = viewName || this.activeViewName || this.tableName;
+        const res = await this.conn.query(`SELECT COUNT(*) as cnt FROM ${target};`);
         return Number(res.getChild('cnt')?.get(0) || 0);
+    }
+
+    /**
+     * Create zero-memory virtual SQL view DAG node for session branching
+     */
+    async createCohortView(cohortName, parentView = null, whereClause = '1=1', referencedColumns = []) {
+        if (!this.conn) await this.init();
+        const parent = parentView || this.activeViewName || this.tableName;
+        const sql = `CREATE OR REPLACE VIEW ${cohortName} AS SELECT * FROM ${parent} WHERE ${whereClause};`;
+        await this.conn.query(sql);
+
+        const countRes = await this.conn.query(`SELECT COUNT(*) as cnt FROM ${cohortName};`);
+        const count = Number(countRes.getChild('cnt')?.get(0) || 0);
+
+        this.viewRegistry.set(cohortName, {
+            name: cohortName,
+            parent,
+            whereClause,
+            referencedColumns: Array.isArray(referencedColumns) ? referencedColumns : [],
+            rowCount: count,
+            createdAt: new Date().toISOString(),
+            isStale: false
+        });
+
+        console.info(`[DuckDB-Wasm] Created virtual view DAG node '${cohortName}' (${count} rows) from parent '${parent}'.`);
+        return { name: cohortName, parent, rowCount: count };
+    }
+
+    /**
+     * Switch active working view and notify listeners
+     */
+    switchActiveView(viewName) {
+        if (viewName !== this.tableName && !this.viewRegistry.has(viewName)) {
+            throw new Error(`View '${viewName}' does not exist in registry`);
+        }
+        this.activeViewName = viewName;
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('session:view-changed', {
+                detail: { activeViewName: viewName, viewMeta: this.viewRegistry.get(viewName) || { name: viewName } }
+            }));
+        }
+        return this.activeViewName;
+    }
+
+    /**
+     * Trace schema lineage path back to root table
+     */
+    getSchemaLineage(viewName = null) {
+        const target = viewName || this.activeViewName || this.tableName;
+        const lineage = [];
+        let curr = target;
+
+        while (curr) {
+            const meta = this.viewRegistry.get(curr);
+            if (meta) {
+                lineage.unshift({
+                    name: meta.name,
+                    parent: meta.parent,
+                    whereClause: meta.whereClause,
+                    rowCount: meta.rowCount,
+                    referencedColumns: meta.referencedColumns,
+                    isStale: meta.isStale
+                });
+                curr = meta.parent;
+            } else {
+                lineage.unshift({ name: curr, parent: null, isRoot: true });
+                break;
+            }
+        }
+        return lineage;
+    }
+
+    /**
+     * Pre-flight column modification check: flags downstream views referencing the modified/dropped column
+     */
+    validateColumnModification(columnName) {
+        const affectedViews = [];
+        const lowerCol = String(columnName).toLowerCase();
+
+        for (const [viewName, meta] of this.viewRegistry.entries()) {
+            if (meta.referencedColumns && meta.referencedColumns.some(c => String(c).toLowerCase() === lowerCol)) {
+                meta.isStale = true;
+                affectedViews.push(viewName);
+            }
+        }
+
+        if (affectedViews.length > 0 && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('session:views-stale-warning', {
+                detail: { modifiedColumn: columnName, affectedViews }
+            }));
+        }
+
+        return affectedViews;
+    }
+
+    /**
+     * Export zero-copy Arrow RecordBatch / IPC buffer for WebGL vertex buffers or remote workers
+     */
+    async exportArrowIPCBuffer(columns = null, viewName = null) {
+        if (!this.conn) await this.init();
+        const target = viewName || this.activeViewName || this.tableName;
+        const selectCols = (Array.isArray(columns) && columns.length > 0)
+            ? columns.map(c => `"${c.replace(/"/g, '""')}"`).join(', ')
+            : '*';
+        const arrowTable = await this.conn.query(`SELECT ${selectCols} FROM ${target};`);
+
+        // If arrow table has toIPCStream or serialize, return binary array buffer
+        if (typeof arrowTable.toIPCStream === 'function') {
+            return arrowTable.toIPCStream();
+        }
+        return arrowTable;
     }
 
     /**
