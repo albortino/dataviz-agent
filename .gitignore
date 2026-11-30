@@ -17,4 +17,4 @@ __pycache__/
 .github/agents
 concepts_brief.md
 design_draft.md
-docs/
+docs/*
