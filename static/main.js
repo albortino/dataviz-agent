@@ -34,6 +34,7 @@ import { DataViewManager } from './js/data-view-table.js';
 import { CohortDriverEngine } from './js/cohort-driver.js';
 import { JupyterBridge } from './js/jupyter-bridge.js';
 import { ReportExporter } from './js/report-exporter.js';
+import { TutorialOverlay } from './js/tutorial.js';
 
 const isInternalColumn = c => c === 'GL_ORDINAL' || c === '_unit_id' || (typeof c === 'string' && c.startsWith('__'));
 
@@ -87,7 +88,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const emptyDemoBtn = document.getElementById('empty-demo-btn');
 
     const lineupRoot = document.getElementById('lineup-root');
-    const autoExploreStrip = document.getElementById('auto-explore-strip');
     const autoExploreStatusPill = document.getElementById('auto-explore-status-pill');
     const pinViewToCanvasBtn = document.getElementById('pin-view-to-canvas-btn');
     const backToCanvasBtn = document.getElementById('back-to-canvas-btn');
@@ -101,6 +101,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const workspaceDropdownMenu = document.getElementById('workspace-dropdown-menu') || document.getElementById('session-dropdown-menu');
     const workspaceMenuModelBtn = document.getElementById('workspace-menu-model-btn');
     const workspaceMenuSkillsBtn = document.getElementById('workspace-menu-skills-btn');
+    const workspaceMenuTutorialBtn = document.getElementById('workspace-menu-tutorial-btn');
     const workspaceMenuDocsBtn = document.getElementById('workspace-menu-docs-btn');
 
     const setDataButton = document.getElementById('set-data-btn');
@@ -357,7 +358,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     const autoExploreCtrl = new AutoExploreController({
-        stripEl: autoExploreStrip,
+        stripEl: null,
         statusPillEl: autoExploreStatusPill,
         getData,
         getSchema: () => {
@@ -384,7 +385,20 @@ document.addEventListener('DOMContentLoaded', () => {
         showToast: (msg, action) => showWorkspaceToast(msg, action),
         onOpenViewLink: openViewLinkCard
     });
-    agentMgr.onStartAutoExplore = () => autoExploreCtrl.startRun('');
+    agentMgr.onStartAutoExplore = (focusPrompt = '') => {
+        if (typeof agentMgr.hasBrowserApiKey === 'function' && !agentMgr.hasBrowserApiKey()) {
+            showWorkspaceToast('Configure an API key in Settings to use Draft Story', {
+                label: 'Configure key',
+                onClick: () => {
+                    settingsMgr.loadSavedSettings();
+                    if (settingsMgr.settingsModal) settingsMgr.settingsModal.classList.remove('hidden');
+                }
+            });
+            return;
+        }
+        autoExploreCtrl.startRun(focusPrompt);
+    };
+    const tutorialOverlay = new TutorialOverlay();
     // Initialize modules
     lineupMgr.init();
     mermaidMgr.init();
@@ -410,6 +424,7 @@ document.addEventListener('DOMContentLoaded', () => {
     settingsMgr.init().then(() => {
         agentMgr.checkAvailability();
     });
+    tutorialOverlay.maybeStartForFirstVisit();
 
     // Central Dataset Single Source of Truth Store
     window.datasetStore = {
@@ -1596,6 +1611,12 @@ document.addEventListener('DOMContentLoaded', () => {
         workspaceMenuSkillsBtn.addEventListener('click', () => {
             closeAllDropdowns();
             agentMgr.openSkillsModal();
+        });
+    }
+    if (workspaceMenuTutorialBtn) {
+        workspaceMenuTutorialBtn.addEventListener('click', () => {
+            closeAllDropdowns();
+            tutorialOverlay.start(0);
         });
     }
     if (workspaceMenuDocsBtn) {

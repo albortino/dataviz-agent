@@ -121,6 +121,7 @@ export class AgentManager {
         this.dataCountBadge = document.getElementById('agent-data-count-badge');
         this.errorMessage = '';
         this.skillsBtn = document.getElementById('agent-skills-btn');
+        this.draftStoryBtn = document.getElementById('agent-draft-story-btn');
         this.skillsLabel = document.getElementById('agent-skills-label');
         this.skillsModal = document.getElementById('agent-skills-modal');
         this.skillsList = document.getElementById('agent-skills-list');
@@ -1871,6 +1872,13 @@ plt.show()`;
         }
 
         if (this.skillsBtn) this.skillsBtn.addEventListener('click', () => this.openSkillsModal());
+        if (this.draftStoryBtn) {
+            this.draftStoryBtn.addEventListener('click', () => {
+                const prompt = this.chatInput?.value?.trim() || '';
+                if (this.chatInput && prompt) this.chatInput.value = '';
+                this.onStartAutoExplore?.(prompt);
+            });
+        }
         if (this.skillsConfirmBtn) this.skillsConfirmBtn.addEventListener('click', () => this.closeSkillsModal(true));
         if (this.skillsCancelBtn) this.skillsCancelBtn.addEventListener('click', () => this.closeSkillsModal(false));
         if (this.skillsModal) this.skillsModal.addEventListener('click', (e) => {

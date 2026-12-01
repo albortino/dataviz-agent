@@ -195,7 +195,7 @@ body>header,
 #back-to-canvas-btn:focus-visible,
 #pin-view-to-canvas-btn:focus-visible,
 .canvas-toast-action:focus-visible,
-.auto-explore-strip button:focus-visible {
+.tutorial-card button:focus-visible {
     outline: 2px solid var(--c-primary);
     outline-offset: 2px;
 }
@@ -551,7 +551,7 @@ body>header,
    ========================================================================== */
 
 .button,
-button:not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn) {
+button:not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -571,12 +571,12 @@ button:not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):n
     white-space: nowrap;
 }
 
-button:not(.button):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn) {
+button:not(.button):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn) {
     height: var(--h-sm);
 }
 
 .button:hover:not(.primary):not(.ai-action-btn),
-button:not(.primary):not(.ai-action-btn):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):hover {
+button:not(.primary):not(.ai-action-btn):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn):hover {
     background: #ffffff;
     border-color: var(--c-border-strong);
     color: var(--c-ink);
@@ -5819,13 +5819,29 @@ label.modal-section-label,
     border: 1px solid var(--c-border);
 }
 
+.canvas-zoom-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+}
+
+#canvas-control-dock .canvas-zoom-group .copilot-header-btn {
+    width: 26px;
+    min-width: 26px;
+    height: 26px;
+    padding: 0;
+    gap: 0;
+    justify-content: center;
+}
+
 .canvas-zoom-text {
     font-size: var(--fs-13);
     font-weight: var(--fw-med);
     color: var(--c-muted);
-    padding: 0 var(--s2);
-    min-width: 44px;
+    padding: 0 2px;
+    min-width: 34px;
     text-align: center;
+    font-variant-numeric: tabular-nums;
     user-select: none;
 }
 
@@ -6555,7 +6571,6 @@ label.modal-section-label,
     border-color: var(--c-primary);
 }
 
-/* Deep-Link Canvas Card Styles */
 .canvas-card-view-link,
 .canvas-card.card-view-link .canvas-card-body {
     display: flex;
@@ -7385,4 +7400,98 @@ label.modal-section-label,
 
 #sanddance-canvas-wrapper {
     position: relative;
+}
+
+/* First-User Tutorial Overlay */
+.tutorial-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 12000;
+    background: rgba(15, 23, 42, 0.28);
+}
+
+.tutorial-spotlight {
+    position: fixed;
+    border-radius: var(--r-md);
+    border: 2px solid var(--c-primary);
+    box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.24);
+    pointer-events: none;
+    transition: left var(--transition-base), top var(--transition-base), width var(--transition-base), height var(--transition-base);
+}
+
+.tutorial-spotlight.hidden {
+    display: none;
+}
+
+.tutorial-card {
+    position: fixed;
+    width: 320px;
+    max-width: calc(100vw - 24px);
+    padding: var(--s4);
+    background: var(--c-surface);
+    color: var(--c-ink);
+    border: 1px solid var(--c-border-strong);
+    border-radius: var(--r-md);
+    box-shadow: var(--shadow-pop);
+    display: flex;
+    flex-direction: column;
+    gap: var(--s2);
+    z-index: 12001;
+}
+
+.tutorial-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.tutorial-step-count {
+    font-size: var(--fs-12);
+    font-weight: var(--fw-semi);
+    color: var(--c-primary);
+}
+
+.tutorial-skip-btn {
+    background: transparent;
+    border: none;
+    padding: 2px 6px;
+    border-radius: var(--r-sm);
+    font-size: var(--fs-12);
+    font-weight: var(--fw-med);
+    color: var(--c-muted);
+    cursor: pointer;
+    transition: color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.tutorial-skip-btn:hover {
+    color: var(--c-ink);
+    background: var(--c-raised);
+}
+
+.tutorial-card-title {
+    margin: 0;
+    font-size: var(--fs-16);
+    font-weight: var(--fw-semi);
+    color: var(--c-ink);
+    line-height: 1.3;
+}
+
+.tutorial-card-body {
+    margin: 0;
+    font-size: var(--fs-13);
+    color: var(--c-muted);
+    line-height: 1.45;
+}
+
+.tutorial-card-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--s2);
+    margin-top: var(--s1);
+}
+
+.tutorial-card-footer .button {
+    height: var(--h-sm);
+    font-size: var(--fs-13);
 }
