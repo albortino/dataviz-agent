@@ -335,6 +335,19 @@ export class AgentManager {
 
     getWelcomeMessageHtml() {
         const modelBadge = this.activeModel || 'LLM Agent';
+        const userModel = (localStorage.getItem('ai_model') || '').trim();
+        const isFreeModel = userModel.toLowerCase().includes(':free') || this.activeModel?.toLowerCase().includes(':free');
+        const freeModelDisclaimer = isFreeModel ? `
+            <div class="chat-free-model-notice">
+                <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                <span>
+                    <strong>Free Model:</strong> You are using a free model via OpenRouter. Prompts and responses
+                    may be <strong>logged and used for training</strong> by the model provider.
+                    Do not share sensitive or personal data.
+                    <a href="/privacy#4" target="_blank" rel="noopener">Privacy Policy</a>
+                </span>
+            </div>
+        ` : '';
         return `
         <div class="agent-welcome">
             <div class="agent-welcome-header">
@@ -343,6 +356,7 @@ export class AgentManager {
                     <p class="agent-welcome-badge">${escapeHtml(modelBadge)}</p>
                 </div>
             </div>
+            ${freeModelDisclaimer}
             <p class="agent-welcome-desc">
                 Ask questions about your data, generate interactive charts, or inspect statistics. Click a starter or type below:
             </p>
@@ -841,7 +855,7 @@ plt.show()`;
           <div class="chat-mermaid-header">
             <span><i class="fa-solid ${conf.icon} chat-mermaid-title-icon"></i>${conf.title}</span>
             <div class="chat-mermaid-actions">
-              <button class="button icon-button chat-pin-chart-btn" id="pin-${chartId}" title="Pin to Canvas"><i class="fa-solid fa-thumbtack"></i> Pin</button>
+              <button class="button icon-button chat-pin-chart-btn" id="pin-${chartId}" title="Pin to Canvas"><i class="fa-solid fa-thumbtack" aria-hidden="true"></i> Pin</button>
               <button class="button icon-button" id="copy-${chartId}" title="${conf.copyTitle}"><i class="fa-regular fa-copy"></i> Copy</button>
               <button class="button icon-button" id="open-${chartId}" title="${conf.openTitle}"><i class="fa-solid fa-arrow-up-right-from-square"></i> Open</button>
             </div>
@@ -1135,9 +1149,28 @@ plt.show()`;
         `;
     }
 
+    ensureWelcomeMessage() {
+        if (!this.messagesContainer) return;
+        if (document.getElementById('agent-status-msg')) return;
+        const welcome = document.createElement('div');
+        welcome.className = 'message agent';
+        welcome.id = 'agent-status-msg';
+        welcome.innerHTML = this.getWelcomeMessageHtml();
+        if (typeof this.messagesContainer.prepend === 'function') {
+            this.messagesContainer.prepend(welcome);
+        } else if (typeof this.messagesContainer.insertBefore === 'function') {
+            this.messagesContainer.insertBefore(welcome, this.messagesContainer.firstChild || null);
+        } else {
+            this.messagesContainer.appendChild?.(welcome);
+        }
+    }
+
     renderStoredMessages() {
         const history = this.getChatHistory();
-        if (!history || history.length === 0) return;
+        if (!history || history.length === 0) {
+            this.ensureWelcomeMessage();
+            return;
+        }
 
         const statusMsg = document.getElementById('agent-status-msg');
         if (statusMsg) statusMsg.remove();
@@ -1908,11 +1941,7 @@ plt.show()`;
 
         if (this.messagesContainer) {
             this.messagesContainer.innerHTML = '';
-            const welcome = document.createElement('div');
-            welcome.className = 'message agent';
-            welcome.id = 'agent-status-msg';
-            welcome.innerHTML = this.getWelcomeMessageHtml();
-            this.messagesContainer.appendChild(welcome);
+            this.ensureWelcomeMessage();
         }
 
         if (this.chatHistoryPanel) {

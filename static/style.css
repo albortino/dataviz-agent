@@ -180,7 +180,7 @@ body>header,
     font-weight: var(--fw-semi);
     color: var(--c-ink);
     letter-spacing: -0.02em;
-    line-height: 1;
+    line-height: 1.3;
 }
 
 #header-brand .brand-subtitle {
@@ -1662,10 +1662,8 @@ hr.control-divider,
    uppercase muted title, ghost icon + ghost collapse chevron */
 .syntax-sidebar-header,
 .controls-sidebar-header {
-    height: 38px;
     min-height: 38px;
-    max-height: 38px;
-    padding: 0 0.75rem;
+    padding: 8px 0.75rem;
     flex-shrink: 0;
     box-sizing: border-box;
     background: var(--c-surface);
@@ -2958,8 +2956,8 @@ hr.control-divider,
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 48px;
-    padding: 0 1rem;
+    min-height: 48px;
+    padding: 8px 1rem;
     border-bottom: 1px solid var(--c-border);
     background: var(--c-surface);
     flex-shrink: 0;
@@ -3340,7 +3338,7 @@ hr.control-divider,
 .agent-welcome-badge {
     margin: 2px 0 0;
     font-size: var(--fs-12);
-    color: var(--c-muted);
+    color: var(--c-faint);
     font-weight: var(--fw-med);
 }
 
@@ -3546,6 +3544,37 @@ hr.control-divider,
     color: var(--c-warning, #d97706);
     font-size: var(--fs-12, 12px);
     line-height: 1.4;
+}
+
+.chat-free-model-notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    padding: 0.55rem 0.85rem;
+    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid rgba(245, 158, 11, 0.25);
+    border-radius: var(--r-sm, 6px);
+    color: var(--c-warning, #d97706);
+    font-size: var(--fs-12, 12px);
+    line-height: 1.45;
+}
+
+.chat-free-model-notice i {
+    color: #f59e0b;
+    font-size: 0.85rem;
+    flex-shrink: 0;
+    margin-top: 0.1rem;
+}
+
+.chat-free-model-notice strong {
+    color: var(--c-ink, #1e293b);
+    font-weight: var(--fw-semi, 600);
+}
+
+.chat-free-model-notice a {
+    color: var(--c-primary, #3b82f6);
+    text-decoration: underline;
+    text-underline-offset: 2px;
 }
 
 .chat-sampling-warning i {
@@ -4121,9 +4150,8 @@ hr.control-divider,
 }
 
 .agent-preview-header {
-    height: 40px;
     min-height: 40px;
-    padding: 0 0.85rem;
+    padding: 8px 0.85rem;
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -5544,16 +5572,8 @@ label.modal-section-label,
 /* Header: Below 1350px, collapse sidebar controls pill to icons first */
 @media (max-width: 1350px) {
 
-    #set-data-btn span,
-    #dummy-data-btn span,
     .sidebars-controls-pill .copilot-header-btn span {
         display: none;
-    }
-
-    #set-data-btn,
-    #dummy-data-btn {
-        padding: 0.45rem 0.75rem;
-        min-width: auto;
     }
 
     .sidebars-controls-pill .copilot-header-btn {
@@ -6670,4 +6690,744 @@ label.modal-section-label,
     gap: var(--s2);
     padding-top: var(--s2);
     border-top: 1px solid var(--c-border);
+}
+
+/* ==========================================================================
+   Data View & Preparation Modal (Power-Query Style)
+   ========================================================================== */
+
+#data-view-modal {
+    justify-content: center;
+    align-items: center;
+}
+
+#data-view-modal .modal-content.dataview-modal-content {
+    width: 95vw;
+    max-width: 1600px;
+    height: 90vh;
+    max-height: 92vh;
+    padding: 0;
+    border-radius: var(--r-md);
+    border: 1px solid var(--c-border-strong);
+    box-shadow: var(--shadow-pop);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    gap: 0;
+    animation: modalCenterPop 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Modal Header */
+.dataview-header {
+    min-height: 62px;
+    padding: 10px 24px;
+    background: var(--c-surface);
+    border-bottom: 1px solid var(--c-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+}
+
+.dataview-header-brand {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.dataview-header-brand i.text-primary-icon-md {
+    font-size: 1.5rem;
+    color: var(--c-primary);
+}
+
+.dataview-title-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 2px;
+}
+
+.dataview-title-row h2 {
+    font-size: var(--fs-16);
+    font-weight: var(--fw-semi);
+    color: var(--c-ink);
+    margin: 0;
+    line-height: 1.35;
+}
+
+.dataview-badge {
+    font-size: var(--fs-12);
+    font-weight: var(--fw-med);
+    padding: 2px 10px;
+    background: var(--c-primary-soft);
+    color: var(--c-primary);
+    border-radius: var(--r-full);
+    border: 1px solid var(--badge-vega-border);
+}
+
+.modal-header-subtitle {
+    font-size: var(--fs-13);
+    color: var(--c-muted);
+    margin: 0;
+    line-height: 1.35;
+}
+
+.dataview-header-actions .modal-close-btn {
+    width: 32px;
+    height: 32px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--r-full);
+    border: 1px solid var(--c-border);
+    background: var(--c-raised);
+    color: var(--c-muted);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.dataview-header-actions .modal-close-btn:hover {
+    background: var(--c-surface);
+    color: var(--c-ink);
+    border-color: var(--c-border-strong);
+}
+
+/* Staging Action Ribbon */
+.dataview-ribbon {
+    min-height: 52px;
+    padding: 8px 24px;
+    background: var(--c-raised);
+    border-bottom: 1px solid var(--c-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-shrink: 0;
+}
+
+.dataview-ribbon-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.dataview-ribbon-left .button {
+    height: 34px;
+    padding: 0 14px;
+    font-size: var(--fs-13);
+    font-weight: var(--fw-med);
+    border-radius: var(--r-full);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.dataview-ribbon-left .button i {
+    font-size: 12px;
+}
+
+.dataview-search-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+
+.dataview-search-icon {
+    position: absolute;
+    left: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 13px;
+    color: var(--c-faint);
+    pointer-events: none;
+    z-index: 2;
+}
+
+#data-view-modal input[type="text"].dataview-search-field {
+    height: 34px;
+    padding: 0 28px 0 34px !important;
+    font-size: var(--fs-13);
+    border: 1px solid var(--c-border-strong);
+    border-radius: var(--r-full) !important;
+    background: var(--c-surface);
+    color: var(--c-ink);
+    width: 210px;
+    box-shadow: none;
+    transition: width 0.2s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#data-view-modal input[type="text"].dataview-search-field:focus {
+    outline: none;
+    border-color: var(--c-primary);
+    box-shadow: 0 0 0 3px var(--color-primary-glow);
+    width: 290px;
+}
+
+.dataview-search-clear {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: none;
+    border: none;
+    color: var(--c-faint);
+    cursor: pointer;
+    padding: 4px;
+    font-size: var(--fs-12);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--r-full);
+}
+
+.dataview-search-clear:hover {
+    color: var(--c-ink);
+    background: var(--c-canvas);
+}
+
+.dataview-steps-pill {
+    font-size: var(--fs-12);
+    font-weight: var(--fw-med);
+    padding: 4px 12px;
+    border-radius: var(--r-full);
+    background: var(--c-surface);
+    color: var(--c-muted);
+    border: 1px solid var(--c-border);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.dataview-steps-pill.active {
+    background: var(--c-primary-soft);
+    color: var(--c-primary);
+    border-color: var(--c-primary);
+    font-weight: var(--fw-semi);
+}
+
+.dataview-ai-ribbon-btn {
+    border-color: var(--badge-vega-border) !important;
+    background: var(--c-primary-soft) !important;
+    color: var(--c-primary) !important;
+}
+
+.dataview-ai-ribbon-btn:hover {
+    background: #dbeafe !important;
+    color: var(--c-primary-hover) !important;
+}
+
+/* Collapsible Formula Bar */
+.dataview-formula-bar {
+    padding: 12px 24px;
+    background: var(--c-surface);
+    border-bottom: 1px solid var(--c-border);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+.dataview-formula-bar-header {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+}
+
+.dataview-mode-tabs {
+    display: inline-flex;
+    align-items: center;
+    background: var(--c-raised);
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-full);
+    padding: 4px;
+}
+
+.dataview-mode-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 12px;
+    font-size: var(--fs-12);
+    font-weight: var(--fw-med);
+    color: var(--c-muted);
+    background: transparent;
+    border: none;
+    border-radius: var(--r-full);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.dataview-mode-tab:hover {
+    color: var(--c-ink);
+}
+
+.dataview-mode-tab.active {
+    background: var(--c-surface);
+    color: var(--c-primary);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    font-weight: var(--fw-semi);
+}
+
+.dataview-formula-inputs {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.dataview-formula-inputs.hidden {
+    display: none !important;
+}
+
+.dataview-input-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.dataview-input-group label {
+    font-size: var(--fs-13);
+    font-weight: var(--fw-med);
+    color: var(--c-muted);
+    white-space: nowrap;
+}
+
+.dataview-input-group .sql-fx {
+    font-family: var(--font-mono, monospace);
+    font-style: italic;
+    font-weight: 700;
+    color: var(--c-primary);
+}
+
+.dataview-input-group.name-group input {
+    width: 170px;
+    height: 34px;
+    font-size: var(--fs-13);
+    padding: 0 10px;
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-sm);
+}
+
+.dataview-input-group.expr-group {
+    flex: 1;
+}
+
+.dataview-input-group.expr-group input {
+    width: 100%;
+    height: 34px;
+    font-size: var(--fs-13);
+    font-family: var(--font-mono, monospace);
+    padding: 0 12px;
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-sm);
+}
+
+.dataview-input-group.ai-group {
+    flex: 1;
+}
+
+.dataview-input-group.ai-group input {
+    width: 100%;
+    height: 34px;
+    font-size: var(--fs-13);
+    padding: 0 12px;
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-sm);
+}
+
+.dataview-formula-msg {
+    font-size: var(--fs-12);
+    padding: 4px 10px;
+    border-radius: var(--r-sm);
+}
+
+.dataview-formula-msg.error {
+    background: var(--c-danger-bg);
+    color: var(--c-danger);
+    border: 1px solid var(--color-danger-border);
+}
+
+.dataview-formula-msg.info {
+    background: var(--color-info-bg);
+    color: var(--color-info-text);
+}
+
+.dataview-warning-banner {
+    padding: 8px 24px;
+    background: var(--c-warn-bg);
+    color: var(--c-warn);
+    font-size: var(--fs-13);
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    border-bottom: 1px solid var(--color-warning-border);
+}
+
+/* Grid Viewport */
+.dataview-grid-viewport {
+    flex: 1 1 0;
+    min-height: 0;
+    background: var(--c-surface);
+    overflow: hidden;
+    position: relative;
+}
+
+#dataview-tabulator-table {
+    height: 100%;
+    width: 100%;
+    font-size: var(--fs-13);
+}
+
+/* Tabulator Styling & Layout Overrides */
+#dataview-tabulator-table.tabulator {
+    border: none;
+    background-color: var(--c-surface);
+    font-family: inherit;
+}
+
+#dataview-tabulator-table .tabulator-header {
+    background-color: var(--c-raised);
+    border-bottom: 1px solid var(--c-border-strong);
+    color: var(--c-ink);
+    font-weight: var(--fw-semi);
+    height: 40px;
+}
+
+#dataview-tabulator-table .tabulator-header .tabulator-col {
+    background-color: var(--c-raised);
+    border-right: 1px solid var(--c-border);
+    height: 40px;
+}
+
+#dataview-tabulator-table .tabulator-header .tabulator-col:hover {
+    background-color: var(--c-primary-soft);
+}
+
+/* Crucial: Enforce single horizontal flex row for header contents */
+#dataview-tabulator-table .tabulator-col .tabulator-col-content {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    padding: 4px 10px !important;
+    height: 100% !important;
+    box-sizing: border-box !important;
+    gap: 6px !important;
+    position: relative !important;
+}
+
+#dataview-tabulator-table .tabulator-col-title-holder {
+    display: inline-flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    gap: 6px !important;
+    position: static !important;
+}
+
+#dataview-tabulator-table .tabulator-col-title {
+    display: inline-flex !important;
+    align-items: center !important;
+    min-width: 0 !important;
+    flex: 1 1 auto !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+}
+
+#dataview-tabulator-table .dataview-col-header {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+}
+
+#dataview-tabulator-table .dataview-type-tag {
+    font-size: 11px;
+    font-weight: var(--fw-semi);
+    color: var(--c-primary);
+    background: var(--c-primary-soft);
+    padding: 1px 5px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+#dataview-tabulator-table .dataview-col-title {
+    font-weight: var(--fw-semi);
+    color: var(--c-ink);
+    font-size: var(--fs-13);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#dataview-tabulator-table .tabulator-col-sorter {
+    float: none !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex-shrink: 0 !important;
+    margin: 0 4px !important;
+    position: static !important;
+}
+
+#dataview-tabulator-table .tabulator-header-menu-button {
+    float: none !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex-shrink: 0 !important;
+    color: var(--c-muted) !important;
+    padding: 3px 6px !important;
+    margin-left: 6px !important;
+    border-radius: var(--r-sm) !important;
+    cursor: pointer !important;
+    transition: all 0.15s ease !important;
+    position: static !important;
+}
+
+#dataview-tabulator-table .tabulator-header-menu-button:hover {
+    color: var(--c-ink) !important;
+    background: var(--c-border) !important;
+}
+
+#dataview-tabulator-table .tabulator-row {
+    border-bottom: 1px solid var(--c-border);
+    color: var(--c-ink);
+    min-height: 34px;
+}
+
+#dataview-tabulator-table .tabulator-row:hover {
+    background-color: var(--c-raised);
+}
+
+#dataview-tabulator-table .tabulator-cell {
+    border-right: 1px solid var(--c-border);
+    padding: 6px 10px;
+    font-feature-settings: "tnum" 1;
+    display: inline-flex;
+    align-items: center;
+}
+
+.dataview-null-cell {
+    color: var(--c-faint);
+    font-style: italic;
+    font-size: 11px;
+}
+
+.dataview-index-col {
+    background-color: var(--c-raised) !important;
+    color: var(--c-muted) !important;
+    text-align: center;
+    font-size: 11px;
+    font-family: var(--font-mono, monospace);
+}
+
+/* Modal Footer */
+.dataview-footer {
+    min-height: 60px;
+    padding: 10px 24px;
+    background: var(--c-raised);
+    border-top: 1px solid var(--c-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+}
+
+.dataview-footer-summary {
+    font-size: var(--fs-13);
+    color: var(--c-muted);
+}
+
+.dataview-footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.dataview-footer-actions .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 36px;
+    padding: 0 18px;
+    font-size: var(--fs-14);
+    font-weight: var(--fw-med);
+    border-radius: var(--r-full);
+}
+
+.dataview-footer-actions .button i {
+    font-size: 14px;
+    line-height: 1;
+    margin: 0;
+}
+
+/* ==========================================================================
+   Workbench Refactor: Floating Copilot HUD & Cohort Drivers
+   ========================================================================== */
+
+.copilot-floating-toggle {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--r-full);
+    background: var(--c-surface);
+    color: var(--c-primary);
+    border: 1px solid var(--c-border-strong);
+    box-shadow: var(--shadow-pop);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    z-index: 1000;
+    transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.copilot-floating-toggle:hover {
+    background: var(--c-raised);
+    color: var(--c-primary-hover);
+    border-color: var(--c-primary);
+}
+
+.copilot-floating-hud {
+    position: fixed;
+    bottom: 78px;
+    right: 24px;
+    width: 380px;
+    max-width: calc(100vw - 48px);
+    max-height: 480px;
+    overflow-y: auto;
+    background: var(--c-surface);
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-md);
+    box-shadow: var(--shadow-pop);
+    z-index: 1000;
+    padding: var(--s3);
+    animation: dropdownFadeIn var(--transition-fast);
+}
+
+.cohort-driver-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s2);
+}
+
+.cohort-driver-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: var(--s2);
+    border-bottom: 1px solid var(--c-border);
+}
+
+.cohort-driver-title {
+    font-size: var(--fs-13);
+    font-weight: var(--fw-semi);
+    color: var(--c-ink);
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+}
+
+.cohort-driver-title i {
+    color: var(--c-primary);
+}
+
+.cohort-driver-badge {
+    font-size: var(--fs-12);
+    color: var(--c-muted);
+    background: var(--c-canvas);
+    padding: 2px 6px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--c-border);
+}
+
+.cohort-driver-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s2);
+}
+
+.cohort-driver-item {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--s2);
+    font-size: var(--fs-13);
+    line-height: 1.4;
+    color: var(--c-ink);
+}
+
+.cohort-driver-rank {
+    width: 20px;
+    height: 20px;
+    border-radius: var(--r-full);
+    background: var(--c-canvas);
+    border: 1px solid var(--c-border);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: var(--fs-12);
+    font-weight: var(--fw-med);
+    color: var(--c-muted);
+    flex-shrink: 0;
+}
+
+.cohort-driver-desc {
+    flex: 1;
+}
+
+.cohort-driver-empty {
+    font-size: var(--fs-13);
+    color: var(--c-muted);
+    margin: var(--s2) 0;
+}
+
+.cohort-driver-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    margin-top: var(--s2);
+    padding-top: var(--s2);
+    border-top: 1px solid var(--c-border);
+    flex-wrap: wrap;
+}
+
+.cohort-driver-actions .button {
+    font-size: var(--fs-12);
+    height: var(--h-sm);
+    padding: 0 var(--s2);
+    border-radius: var(--r-sm);
+}
+
+.sanddance-gpu-indicator {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    background: var(--c-surface);
+    border: 1px solid var(--c-warn);
+    color: var(--c-warn);
+    font-size: var(--fs-12);
+    font-weight: var(--fw-med);
+    padding: 4px 8px;
+    border-radius: var(--r-sm);
+    box-shadow: var(--shadow-sm);
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+}
+
+#sanddance-canvas-wrapper {
+    position: relative;
 }

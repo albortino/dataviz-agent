@@ -451,7 +451,6 @@ export class CanvasManager {
             }
             this.updateViewLinkStaleBadge(card, header);
         }
-
         // Title editing
         const titleSpan = header.querySelector('.canvas-card-title');
         if (titleSpan) {
@@ -776,7 +775,6 @@ export class CanvasManager {
                 cardBody.appendChild(wrapper);
                 break;
             }
-
             case 'markdown':
             default: {
                 const contentDiv = document.createElement('div');

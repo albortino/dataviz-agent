@@ -88,6 +88,10 @@ export function exportSession({ currentData, datasetName = null, activeView, man
         exportedAt: new Date().toISOString(),
         activeView: activeView || 'lineup',
         datasetSchema,
+        sessionDAG: (window.duckdbEngine && window.duckdbEngine.viewRegistry) ? {
+            activeViewName: window.duckdbEngine.activeViewName || 'dataset',
+            views: Array.from(window.duckdbEngine.viewRegistry.entries()).map(([k, v]) => ({ name: k, ...v }))
+        } : null,
         tools: {
             lineup: lineupDump ? { dump: lineupDump } : null,
             graphicWalker: managers.graphicWalker?.exportState ? managers.graphicWalker.exportState() : null,
@@ -129,6 +133,24 @@ export function restoreSessionState(session, { managers = {}, restoreLineup, act
     if (!session || !session.tools) return;
 
     const tools = session.tools;
+
+    // Restore DuckDB Virtual View DAG
+    if (session.sessionDAG && Array.isArray(session.sessionDAG.views) && window.duckdbEngine) {
+        (async () => {
+            try {
+                for (const v of session.sessionDAG.views) {
+                    if (v.name && v.name !== 'dataset' && v.whereClause) {
+                        await window.duckdbEngine.createCohortView(v.name, v.parent || 'dataset', v.whereClause, v.referencedColumns || []);
+                    }
+                }
+                if (session.sessionDAG.activeViewName) {
+                    window.duckdbEngine.switchActiveView(session.sessionDAG.activeViewName);
+                }
+            } catch (err) {
+                console.warn('Error restoring virtual views into DuckDB-Wasm:', err);
+            }
+        })();
+    }
 
     // Restore LineUp
     if (tools.lineup && tools.lineup.dump && typeof restoreLineup === 'function') {
