@@ -10,6 +10,68 @@ const GW_SYNTHETIC_FIDS = new Set(['gw_count_fid', 'gw_mea_key_fid']);
 const GW_SHELF_KEYS = ['rows', 'columns', 'color', 'size', 'opacity', 'shape', 'theta', 'radius', 'details', 'text', 'filters'];
 const LINEUP_INTERNAL_COLS = new Set(['rank', 'selection', 'aggregate', 'actions', 'group']);
 
+/**
+ * Normalize a LineUp column descriptor (e.g. "categorical@department" or { column: "budget_k" })
+ * into the dataset column name, returning null for internal/synthetic LineUp tokens.
+ */
+function parseLineUpColDesc(desc) {
+    let raw = null;
+    if (typeof desc === 'string') {
+        raw = desc;
+    } else if (desc && typeof desc === 'object') {
+        raw = typeof desc.column === 'string' ? desc.column : (typeof desc.label === 'string' ? desc.label : null);
+    }
+    if (!raw) return null;
+    const atIdx = raw.indexOf('@');
+    if (atIdx !== -1) {
+        // LineUpJS encodes typed columns in dumps as "<type>@<colName>"
+        raw = raw.slice(atIdx + 1);
+    }
+    if (!raw || LINEUP_INTERNAL_COLS.has(raw) || raw.startsWith('_') || /^col\d+$/.test(raw)) {
+        return null;
+    }
+    return raw;
+}
+
+/**
+ * Map synthetic LineUp column IDs (e.g. "col14") to dataset column names.
+ */
+function buildLineUpIdMap(colList, map = new Map()) {
+    if (!Array.isArray(colList)) return map;
+    for (const col of colList) {
+        if (!col || typeof col !== 'object') continue;
+        const resolved = parseLineUpColDesc(col.column || col.desc);
+        if (typeof col.id === 'string' && col.id && resolved) {
+            map.set(col.id, resolved);
+        }
+        if (Array.isArray(col.children)) {
+            buildLineUpIdMap(col.children, map);
+        }
+    }
+    return map;
+}
+
+function resolveLineUpRef(ref, idMap) {
+    if (typeof ref === 'string') return idMap.get(ref) || parseLineUpColDesc(ref);
+    if (ref && typeof ref === 'object') {
+        return parseLineUpColDesc(ref.column || ref.desc)
+            || resolveLineUpRef(ref.col ?? ref.id, idMap);
+    }
+    return null;
+}
+
+function collectLineUpColumns(colList, out) {
+    if (!Array.isArray(colList)) return;
+    for (const col of colList) {
+        if (!col || typeof col !== 'object') continue;
+        const resolved = parseLineUpColDesc(col.column || col.desc);
+        if (resolved) out.add(resolved);
+        if (Array.isArray(col.children)) {
+            collectLineUpColumns(col.children, out);
+        }
+    }
+}
+
 function escapeRegExp(str) {
     return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -20,23 +82,6 @@ function getCanvasCards(canvasMgr) {
     if (Array.isArray(canvasMgr.cards)) return canvasMgr.cards;
     if (typeof canvasMgr.exportState === 'function') return canvasMgr.exportState()?.cards || [];
     return [];
-}
-
-function collectLineUpColumns(colList, out) {
-    if (!Array.isArray(colList)) return;
-    for (const col of colList) {
-        if (!col || typeof col !== 'object') continue;
-        if (col.desc && typeof col.desc === 'object' && typeof col.desc.column === 'string') {
-            out.add(col.desc.column);
-        } else if (typeof col.column === 'string') {
-            out.add(col.column);
-        } else if (typeof col.desc === 'string' && !LINEUP_INTERNAL_COLS.has(col.desc) && !col.desc.startsWith('_')) {
-            out.add(col.desc);
-        }
-        if (Array.isArray(col.children)) {
-            collectLineUpColumns(col.children, out);
-        }
-    }
 }
 
 function collectSnapshotColumns(snap, out) {
@@ -70,17 +115,13 @@ function collectSnapshotColumns(snap, out) {
     if (rankings) {
         for (const ranking of rankings) {
             if (!ranking || typeof ranking !== 'object') continue;
+            const idMap = buildLineUpIdMap(ranking.columns);
             collectLineUpColumns(ranking.columns, out);
-            if (Array.isArray(ranking.sortCriteria)) {
-                for (const sc of ranking.sortCriteria) {
-                    const col = typeof sc === 'string' ? sc : (sc?.column || sc?.col);
-                    if (typeof col === 'string' && col && !LINEUP_INTERNAL_COLS.has(col)) out.add(col);
-                }
-            }
-            if (Array.isArray(ranking.groupCriteria)) {
-                for (const gc of ranking.groupCriteria) {
-                    const col = typeof gc === 'string' ? gc : (gc?.column || gc?.col);
-                    if (typeof col === 'string' && col && !LINEUP_INTERNAL_COLS.has(col)) out.add(col);
+            for (const criteria of [ranking.sortCriteria, ranking.groupCriteria, ranking.groupColumns]) {
+                if (!Array.isArray(criteria)) continue;
+                for (const item of criteria) {
+                    const col = resolveLineUpRef(item, idMap);
+                    if (col) out.add(col);
                 }
             }
         }
@@ -330,22 +371,23 @@ export function summarizeLineupDump(dump, fallbackCols = []) {
     const rankings = Array.isArray(dump?.rankings) ? dump.rankings : (dump ? [dump] : []);
     for (const ranking of rankings) {
         if (!ranking || typeof ranking !== 'object') continue;
+        const idMap = buildLineUpIdMap(ranking.columns);
         if (Array.isArray(ranking.sortCriteria)) {
             for (const s of ranking.sortCriteria) {
-                const col = typeof s?.col === 'string' ? s.col : (s?.col?.desc?.column || s?.col?.desc?.label || '');
-                if (col) chips.push(`Sort: ${col} ${s.asc === false ? 'desc' : 'asc'}`);
+                const col = resolveLineUpRef(s, idMap);
+                if (col) chips.push(`Sort: ${col} ${s?.asc === false ? 'desc' : 'asc'}`);
             }
         }
         if (Array.isArray(ranking.groupColumns)) {
             for (const g of ranking.groupColumns) {
-                const col = typeof g === 'string' ? g : (g?.desc?.column || g?.desc?.label || '');
+                const col = resolveLineUpRef(g, idMap);
                 if (col) chips.push(`Group: ${col}`);
             }
         }
         const cols = Array.isArray(ranking.columns) ? ranking.columns : [];
         for (const c of cols) {
             if (c && c.filter !== undefined && c.filter !== null && c.filter !== '') {
-                const col = c.desc?.column || c.desc?.label || c.id || '';
+                const col = resolveLineUpRef(c, idMap);
                 if (col) chips.push(`Filter: ${col}`);
             }
         }
@@ -401,7 +443,7 @@ export function buildViewLinkSnapshotCard({ targetView, title, description, chip
         state
     };
     if (Array.isArray(previewRows) && previewRows.length > 0) {
-        payload.previewRows = previewRows.slice(0, 3);
+        payload.previewRows = previewRows.slice(0, 5);
     }
     return {
         type: 'view-link',

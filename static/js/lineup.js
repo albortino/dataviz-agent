@@ -70,6 +70,37 @@ export class LineUpManager {
     }
 
     /**
+     * Return the currently visible (filtered/sorted) rows from LineUp's active ranking
+     */
+    getVisibleRows(limit = 5) {
+        const sourceData = Array.isArray(this.instance?.data?.data)
+            ? this.instance.data.data
+            : (typeof this.getData === 'function' ? (this.getData() || []) : []);
+        const ranking = typeof this.instance?.data?.getFirstRanking === 'function'
+            ? this.instance.data.getFirstRanking()
+            : null;
+        const order = typeof ranking?.getOrder === 'function' ? ranking.getOrder() : null;
+        if (!order || typeof order.length !== 'number') {
+            return {
+                rows: sourceData.slice(0, limit),
+                totalVisible: sourceData.length,
+                totalRows: sourceData.length
+            };
+        }
+        const count = Math.min(order.length, limit);
+        const rows = [];
+        for (let i = 0; i < count; i++) {
+            const row = sourceData[order[i]];
+            if (row !== undefined) rows.push(row);
+        }
+        return {
+            rows,
+            totalVisible: order.length,
+            totalRows: sourceData.length
+        };
+    }
+
+    /**
      * Find a column descriptor by name
      */
     findColumn(columnName) {

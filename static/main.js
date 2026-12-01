@@ -2207,22 +2207,31 @@ document.addEventListener('DOMContentLoaded', () => {
                 ? summarizeLineupDump(state, liveCols)
                 : summarizeExplorerState(state, liveCols);
             const previewCols = liveCols.slice(0, 4);
+            const visibleTable = isTable
+                ? (typeof lineupMgr.getVisibleRows === 'function'
+                    ? lineupMgr.getVisibleRows(5)
+                    : { rows: currentData.slice(0, 5), totalVisible: currentData.length, totalRows: currentData.length })
+                : null;
             const previewRows = isTable
-                ? currentData.slice(0, 3).map(row => {
+                ? visibleTable.rows.map(row => {
                     const projected = {};
                     for (const c of previewCols) projected[c] = row?.[c];
                     return projected;
                 })
                 : null;
 
+            const description = isTable
+                ? (visibleTable.totalVisible < visibleTable.totalRows
+                    ? `Filtered table view (${visibleTable.totalVisible.toLocaleString()} of ${visibleTable.totalRows.toLocaleString()} rows, ${liveCols.length} columns).`
+                    : `Table view (${visibleTable.totalRows.toLocaleString()} rows, ${liveCols.length} columns).`)
+                : `Visual Explorer snapshot (${currentData.length.toLocaleString()} rows).`;
+
             const cardDetail = buildViewLinkSnapshotCard({
                 targetView: isTable ? 'table' : 'explorer',
                 title: currentDatasetName
                     ? `${currentDatasetName} — ${isTable ? 'Table' : 'Explorer'}`
                     : (isTable ? 'Table View' : 'Explorer View'),
-                description: isTable
-                    ? `Interactive table snapshot (${currentData.length.toLocaleString()} rows, ${liveCols.length} columns).`
-                    : `Visual Explorer snapshot (${currentData.length.toLocaleString()} rows).`,
+                description,
                 chips,
                 state,
                 previewRows

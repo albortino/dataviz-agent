@@ -707,7 +707,7 @@ export class CanvasManager {
                 const targetLabel = getViewLinkTargetLabel(card);
                 const desc = card.payload?.description || card.payload?.summary || card.payload?.subtitle || '';
                 const chips = extractViewLinkChips(card.payload);
-                const previewRows = Array.isArray(card.payload?.previewRows) ? card.payload.previewRows.slice(0, 3) : [];
+                const previewRows = Array.isArray(card.payload?.previewRows) ? card.payload.previewRows.slice(0, 5) : [];
 
                 const wrapper = document.createElement('div');
                 wrapper.className = 'canvas-view-link-body';
