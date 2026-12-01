@@ -89,11 +89,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const lineupRoot = document.getElementById('lineup-root');
     const autoExploreStrip = document.getElementById('auto-explore-strip');
     const autoExploreStatusPill = document.getElementById('auto-explore-status-pill');
-    const pinTableToCanvasBtn = document.getElementById('pin-table-to-canvas-btn');
-    const pinExplorerToCanvasBtn = document.getElementById('pin-explorer-to-canvas-btn');
-    const backToCanvasPill = document.getElementById('back-to-canvas-pill');
+    const pinViewToCanvasBtn = document.getElementById('pin-view-to-canvas-btn');
     const backToCanvasBtn = document.getElementById('back-to-canvas-btn');
-    const backToCanvasDismissBtn = document.getElementById('back-to-canvas-dismiss-btn');
 
     // Top Controls & Categorized Dropdowns
     const fileInput = document.getElementById('csv-file-input');
@@ -258,11 +255,14 @@ document.addEventListener('DOMContentLoaded', () => {
             document.body.appendChild(toast);
         }
         toast.replaceChildren();
+        toast.classList.remove('toast-warning', 'toast-error');
         const icon = document.createElement('i');
         if (actionOrVariant === 'warning') {
             icon.className = 'fa-solid fa-triangle-exclamation';
+            toast.classList.add('toast-warning');
         } else if (actionOrVariant === 'error') {
             icon.className = 'fa-solid fa-circle-exclamation';
+            toast.classList.add('toast-error');
         } else {
             icon.className = 'fa-solid fa-thumbtack';
         }
@@ -296,11 +296,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function showBackToCanvasPill() {
-        if (backToCanvasPill) backToCanvasPill.classList.remove('hidden');
+        if (backToCanvasBtn) backToCanvasBtn.classList.remove('hidden');
     }
 
     function hideBackToCanvasPill() {
-        if (backToCanvasPill) backToCanvasPill.classList.add('hidden');
+        if (backToCanvasBtn) backToCanvasBtn.classList.add('hidden');
     }
 
     function openViewLinkCard(card) {
@@ -680,6 +680,7 @@ document.addEventListener('DOMContentLoaded', () => {
         updateDatasetIndicator(null);
 
         if (sanddanceMgr.toolbar) sanddanceMgr.toolbar.classList.add('hidden');
+        hideBackToCanvasPill();
         updateHeaderSidebarToggles();
     }
 
@@ -700,8 +701,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!currentData || currentData.length === 0) {
             headerSpecToggleBtn?.classList.add('hidden');
             headerControlsToggleBtn?.classList.add('hidden');
+            pinViewToCanvasBtn?.classList.add('hidden');
             return;
         }
+
+        const canPinView = currentActiveView === 'lineup' || currentActiveView === 'graphicwalker';
+        pinViewToCanvasBtn?.classList.toggle('hidden', !canPinView);
 
 
         if (currentActiveView === 'sanddance') {
@@ -1510,6 +1515,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function positionPlotsPopover() {
         if (!plotsPopoverMenu || !plotsSplitHub) return;
+        // .header-center-nav uses transform on >768px, which traps position:fixed;
+        // use normal relative positioning on desktop and fixed only on <=768px.
+        if (window.innerWidth > 768) {
+            plotsPopoverMenu.classList.remove('fixed-popover');
+            plotsPopoverMenu.style.left = '';
+            plotsPopoverMenu.style.top = '';
+            return;
+        }
         const rect = plotsSplitHub.getBoundingClientRect();
         plotsPopoverMenu.classList.add('fixed-popover');
         const menuWidth = plotsPopoverMenu.offsetWidth || 300;
@@ -1727,45 +1740,6 @@ document.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('focus', () => {
         if (sanddanceContainer && !sanddanceContainer.classList.contains('hidden')) {
             sanddanceMgr.resize();
-        }
-    });
-
-    // Insights Banner Floating Popover Toggle
-    document.querySelectorAll('.tab-intro-toggle-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const banner = e.currentTarget.closest('.tab-intro-banner');
-            if (banner) {
-                const wasOpen = banner.classList.contains('open');
-                // Close any other open tab-intro popovers
-                document.querySelectorAll('.tab-intro-banner.open').forEach(b => {
-                    b.classList.remove('open');
-                    b.querySelector('.tab-intro-toggle-btn')?.setAttribute('aria-expanded', 'false');
-                });
-                if (!wasOpen) {
-                    banner.classList.add('open');
-                    btn.setAttribute('aria-expanded', 'true');
-                }
-            }
-        });
-    });
-
-    // Dismiss floating popover on outside click or Escape
-    document.addEventListener('click', (e) => {
-        if (!e.target.closest('.tab-intro-banner')) {
-            document.querySelectorAll('.tab-intro-banner.open').forEach(b => {
-                b.classList.remove('open');
-                b.querySelector('.tab-intro-toggle-btn')?.setAttribute('aria-expanded', 'false');
-            });
-        }
-    });
-
-    document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') {
-            document.querySelectorAll('.tab-intro-banner.open').forEach(b => {
-                b.classList.remove('open');
-                b.querySelector('.tab-intro-toggle-btn')?.setAttribute('aria-expanded', 'false');
-            });
         }
     });
 
@@ -2191,48 +2165,33 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Pin View to Canvas buttons & Back-to-Canvas pill
-    if (pinTableToCanvasBtn) {
-        pinTableToCanvasBtn.addEventListener('click', () => {
+    // Header Pin View to Canvas & Back-to-Canvas buttons
+    if (pinViewToCanvasBtn) {
+        pinViewToCanvasBtn.addEventListener('click', () => {
             if (!currentData || currentData.length === 0) return;
-            const dump = typeof lineupMgr.dumpState === 'function'
-                ? lineupMgr.dumpState()
-                : (lineupInstance && typeof lineupInstance.dump === 'function' ? lineupInstance.dump() : null);
             const liveCols = getLiveColumns();
-            const cardDetail = buildViewLinkSnapshotCard({
-                targetView: 'table',
-                title: currentDatasetName ? `${currentDatasetName} — Table` : 'Table View',
-                description: `Interactive table snapshot (${currentData.length.toLocaleString()} rows, ${liveCols.length} columns).`,
-                chips: liveCols.slice(0, 4),
-                state: dump
-            });
-            if (cardDetail) {
-                cardDetail.source = {
-                    ...(cardDetail.source || {}),
-                    origin: 'user',
-                    datasetName: currentDatasetName || 'Dataset'
-                };
-                canvasMgr.addCard(cardDetail, { silent: true });
-                showWorkspaceToast('Table view pinned to Canvas', {
-                    label: 'View on Canvas',
-                    onClick: () => showCanvas()
-                });
-            }
-        });
-    }
+            const isTable = currentActiveView === 'lineup';
+            const isExplorer = currentActiveView === 'graphicwalker';
+            if (!isTable && !isExplorer) return;
 
-    if (pinExplorerToCanvasBtn) {
-        pinExplorerToCanvasBtn.addEventListener('click', () => {
-            if (!currentData || currentData.length === 0) return;
-            const state = graphicWalkerMgr.exportState();
-            const liveCols = getLiveColumns();
+            const state = isTable
+                ? (typeof lineupMgr.dumpState === 'function'
+                    ? lineupMgr.dumpState()
+                    : (lineupInstance && typeof lineupInstance.dump === 'function' ? lineupInstance.dump() : null))
+                : graphicWalkerMgr.exportState();
+
             const cardDetail = buildViewLinkSnapshotCard({
-                targetView: 'explorer',
-                title: currentDatasetName ? `${currentDatasetName} — Explorer` : 'Explorer View',
-                description: `Visual Explorer snapshot (${currentData.length.toLocaleString()} rows).`,
+                targetView: isTable ? 'table' : 'explorer',
+                title: currentDatasetName
+                    ? `${currentDatasetName} — ${isTable ? 'Table' : 'Explorer'}`
+                    : (isTable ? 'Table View' : 'Explorer View'),
+                description: isTable
+                    ? `Interactive table snapshot (${currentData.length.toLocaleString()} rows, ${liveCols.length} columns).`
+                    : `Visual Explorer snapshot (${currentData.length.toLocaleString()} rows).`,
                 chips: liveCols.slice(0, 4),
                 state
             });
+
             if (cardDetail) {
                 cardDetail.source = {
                     ...(cardDetail.source || {}),
@@ -2240,7 +2199,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     datasetName: currentDatasetName || 'Dataset'
                 };
                 canvasMgr.addCard(cardDetail, { silent: true });
-                showWorkspaceToast('Explorer view pinned to Canvas', {
+                showWorkspaceToast(`${isTable ? 'Table' : 'Explorer'} view pinned to Canvas`, {
                     label: 'View on Canvas',
                     onClick: () => showCanvas()
                 });
@@ -2252,12 +2211,6 @@ document.addEventListener('DOMContentLoaded', () => {
         backToCanvasBtn.addEventListener('click', () => {
             hideBackToCanvasPill();
             showCanvas();
-        });
-    }
-
-    if (backToCanvasDismissBtn) {
-        backToCanvasDismissBtn.addEventListener('click', () => {
-            hideBackToCanvasPill();
         });
     }
 

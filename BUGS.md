@@ -1,2 +1,2 @@
--  Add a new tab in the control section: compute where the user can connect a compute
+-  Add a new tab in the control section: "compute" where the user can connect a compute
 - connect to data source as server? Are there open source libraries for that?

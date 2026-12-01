@@ -351,10 +351,7 @@ export class AgentManager {
         return `
         <div class="agent-welcome">
             <div class="agent-welcome-header">
-                <div>
-                    <h3 class="agent-welcome-title">AI Copilot</h3>
-                    <p class="agent-welcome-badge">${escapeHtml(modelBadge)}</p>
-                </div>
+                <p class="agent-welcome-badge">${escapeHtml(modelBadge)}</p>
             </div>
             ${freeModelDisclaimer}
             <p class="agent-welcome-desc">

@@ -185,6 +185,11 @@ export class AutoExploreController {
         lead.innerHTML = '<i class="fa-solid fa-compass" aria-hidden="true"></i> <span>Auto-Explore</span>';
         bar.appendChild(lead);
 
+        const lineBreak = document.createElement('span');
+        lineBreak.className = 'auto-explore-break';
+        lineBreak.setAttribute('aria-hidden', 'true');
+        bar.appendChild(lineBreak);
+
         if (cfg.hasKey) {
             const input = document.createElement('input');
             input.type = 'text';

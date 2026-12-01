@@ -192,8 +192,9 @@ body>header,
 .dropdown-trigger-btn:focus-visible,
 .dropdown-item:focus-visible,
 .empty-state-actions .button:focus-visible,
-.view-toolbar button:focus-visible,
-.back-to-canvas-pill button:focus-visible,
+#back-to-canvas-btn:focus-visible,
+#pin-view-to-canvas-btn:focus-visible,
+.canvas-toast-action:focus-visible,
 .auto-explore-strip button:focus-visible {
     outline: 2px solid var(--c-primary);
     outline-offset: 2px;
@@ -550,7 +551,7 @@ body>header,
    ========================================================================== */
 
 .button,
-button:not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn) {
+button:not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -570,12 +571,12 @@ button:not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):n
     white-space: nowrap;
 }
 
-button:not(.button):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn) {
+button:not(.button):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn) {
     height: var(--h-sm);
 }
 
 .button:hover:not(.primary):not(.ai-action-btn),
-button:not(.primary):not(.ai-action-btn):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):hover {
+button:not(.primary):not(.ai-action-btn):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):hover {
     background: #ffffff;
     border-color: var(--c-border-strong);
     color: var(--c-ink);
@@ -2909,10 +2910,11 @@ hr.control-divider,
 /* ==========================================================================
 /* Split-Pane Resizer */
 .split-drag-handle {
-    flex: 0 0 6px;
-    width: 6px;
+    flex: 0 0 4px;
+    width: 4px;
     height: 100%;
-    background-color: var(--c-border);
+    background-color: transparent;
+    border-right: 1px solid var(--c-border);
     cursor: col-resize;
     position: relative;
     z-index: 25;
@@ -2924,6 +2926,7 @@ hr.control-divider,
 .split-drag-handle:hover,
 .split-drag-handle.dragging {
     background-color: var(--c-primary);
+    border-right-color: var(--c-primary);
 }
 
 .split-drag-handle.hidden {
@@ -2931,14 +2934,13 @@ hr.control-divider,
 }
 
 #agent-container.vis-container {
-    flex: 0 0 400px;
-    width: 400px;
+    flex: 0 0 380px;
+    width: 380px;
     min-width: 320px;
     max-width: 50vw;
     height: 100%;
     border: none;
-    border-left: 1px solid var(--c-border);
-    box-shadow: -4px 0 16px -2px rgba(15, 23, 42, 0.06);
+    box-shadow: none;
     background: var(--c-surface);
     display: flex;
     flex-direction: column;
@@ -4151,10 +4153,12 @@ hr.control-divider,
 
 .agent-preview-header {
     min-height: 40px;
-    padding: 8px 0.85rem;
+    padding: 8px 12px;
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 8px;
+    white-space: nowrap;
     background: var(--c-raised);
     border-bottom: 1px solid var(--c-border);
     cursor: pointer;
@@ -4173,11 +4177,15 @@ hr.control-divider,
     font-size: var(--fs-13);
     font-weight: 600;
     color: var(--c-ink);
+    white-space: nowrap;
+    overflow: hidden;
+    min-width: 0;
 }
 
 .agent-preview-title i {
     color: var(--c-primary);
     font-size: var(--fs-13);
+    flex-shrink: 0;
 }
 
 .agent-badge {
@@ -4185,9 +4193,11 @@ hr.control-divider,
     color: var(--c-primary);
     font-size: var(--fs-12);
     font-weight: var(--fw-semi);
-    padding: 2px 7px;
+    padding: 2px 8px;
     border-radius: var(--r-full);
     border: 1px solid rgba(37, 99, 235, 0.2);
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .agent-dock-toggle-btn,
@@ -5642,13 +5652,13 @@ label.modal-section-label,
 /* Mobile Header & Ultra-Compact Controls: Below 768px */
 @media (max-width: 768px) {
     #header-brand {
-        padding: 6px;
+        padding: 4px 6px;
         margin: 0;
         flex-shrink: 0;
     }
 
     #header-brand .brand-title {
-        display: none;
+        font-size: var(--fs-14);
     }
 
     #header-bar {
@@ -6292,15 +6302,16 @@ label.modal-section-label,
     white-space: nowrap;
 }
 
-/* Canvas Toast Notification */
+/* Canvas Toast Notification (Light surface per DESIGN.md) */
 .canvas-toast {
     position: fixed;
-    bottom: 72px;
+    bottom: 24px;
     left: 50%;
     transform: translateX(-50%) translateY(16px);
-    background: var(--c-ink);
-    color: #ffffff;
-    padding: 8px 16px;
+    background: var(--c-surface);
+    color: var(--c-ink);
+    border: 1px solid var(--c-border-strong);
+    padding: 8px 14px;
     border-radius: var(--r-full);
     font-size: var(--fs-13);
     font-weight: var(--fw-med);
@@ -6311,7 +6322,19 @@ label.modal-section-label,
     z-index: 10000;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.2s ease, transform 0.2s ease;
+    transition: opacity var(--transition-base), transform var(--transition-base);
+}
+
+.canvas-toast i {
+    color: var(--c-primary);
+}
+
+.canvas-toast.toast-warning i {
+    color: var(--c-warn);
+}
+
+.canvas-toast.toast-error i {
+    color: var(--c-danger);
 }
 
 .canvas-toast.visible {
@@ -6321,67 +6344,36 @@ label.modal-section-label,
 
 .canvas-toast.has-action {
     pointer-events: auto;
-    padding-right: 10px;
+    padding-right: 8px;
 }
 
 .canvas-toast-action {
-    background: rgba(255, 255, 255, 0.16);
-    color: #ffffff;
-    border: 1px solid rgba(255, 255, 255, 0.28);
+    background: var(--c-primary-soft);
+    color: var(--c-primary);
+    border: 1px solid var(--badge-vega-border);
     border-radius: var(--r-full);
-    padding: 3px 10px;
+    padding: 4px 10px;
     font-size: var(--fs-12);
     font-weight: var(--fw-semi);
     cursor: pointer;
-    transition: background-color var(--transition-fast);
+    transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
 }
 
 .canvas-toast-action:hover {
-    background: rgba(255, 255, 255, 0.26);
+    background: var(--c-primary);
+    color: #ffffff;
+    border-color: var(--c-primary);
 }
 
 /* ==========================================================================
-   View Toolbar, Deep-Link Cards, Back-to-Canvas & Auto-Explore
+   Auto-Explore (Copilot Sidebar), Deep-Link Cards & Status Pill
    ========================================================================== */
 
-.view-toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--s3);
-    padding: 8px 20px;
+.auto-explore-strip {
+    margin: 0;
+    padding: 10px 12px;
     background: var(--c-raised);
     border-bottom: 1px solid var(--c-border);
-    flex-shrink: 0;
-}
-
-.view-toolbar-label {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--s2);
-    font-size: var(--fs-13);
-    font-weight: var(--fw-med);
-    color: var(--c-muted);
-}
-
-.view-toolbar-label i {
-    color: var(--c-primary);
-}
-
-.view-toolbar-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--s2);
-}
-
-/* Auto-Explore Strip (Table view) */
-.auto-explore-strip {
-    margin: 10px 20px 6px;
-    padding: 10px 14px;
-    background: var(--c-surface);
-    border: 1px solid var(--c-border);
-    border-radius: var(--r-md);
-    box-shadow: var(--shadow-sm);
     font-size: var(--fs-13);
     color: var(--c-ink);
     flex-shrink: 0;
@@ -6393,19 +6385,32 @@ label.modal-section-label,
 
 .auto-explore-bar {
     display: flex;
-    align-items: center;
-    gap: var(--s3);
     flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
     width: 100%;
 }
 
 .auto-explore-lead {
+    order: 1;
+    margin-right: auto;
     display: inline-flex;
     align-items: center;
-    gap: var(--s2);
+    gap: 6px;
+    font-size: var(--fs-12);
     font-weight: var(--fw-semi);
     color: var(--c-ink);
     white-space: nowrap;
+}
+
+.auto-explore-dismiss-btn {
+    order: 1;
+}
+
+.auto-explore-break {
+    order: 2;
+    flex-basis: 100%;
+    height: 0;
 }
 
 .auto-explore-lead i {
@@ -6413,15 +6418,16 @@ label.modal-section-label,
 }
 
 .auto-explore-input {
-    flex: 1 1 220px;
-    min-width: 180px;
+    order: 3;
+    flex: 1 1 140px;
+    min-width: 0;
     height: var(--h-sm);
     padding: 0 10px;
     border: 1px solid var(--c-border-strong);
     border-radius: var(--r-sm);
-    background: var(--c-raised);
+    background: var(--c-surface);
     color: var(--c-ink);
-    font-size: var(--fs-13);
+    font-size: var(--fs-12);
     transition: border-color var(--transition-fast);
 }
 
@@ -6431,23 +6437,27 @@ label.modal-section-label,
 }
 
 .auto-explore-muted {
+    order: 3;
     color: var(--c-muted);
-    font-size: var(--fs-13);
+    font-size: var(--fs-12);
     margin-right: auto;
 }
 
 .auto-explore-draft-btn {
+    order: 4;
     height: var(--h-sm);
-    padding: 0 12px;
+    padding: 0 10px;
     border-radius: var(--r-sm);
     background: var(--c-primary);
     border: 1px solid var(--c-primary);
     color: #ffffff;
-    font-size: var(--fs-13);
+    font-size: var(--fs-12);
     font-weight: var(--fw-semi);
     display: inline-flex;
     align-items: center;
-    gap: var(--s2);
+    gap: 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
     cursor: pointer;
     transition: background-color var(--transition-fast), border-color var(--transition-fast);
 }
@@ -6458,14 +6468,17 @@ label.modal-section-label,
 }
 
 .auto-explore-config-btn {
+    order: 4;
     height: var(--h-sm);
-    padding: 0 12px;
+    padding: 0 10px;
     border-radius: var(--r-sm);
-    background: var(--c-raised);
+    background: var(--c-surface);
     border: 1px solid var(--c-border-strong);
     color: var(--c-ink);
-    font-size: var(--fs-13);
+    font-size: var(--fs-12);
     font-weight: var(--fw-med);
+    white-space: nowrap;
+    flex-shrink: 0;
     cursor: pointer;
     transition: background-color var(--transition-fast), border-color var(--transition-fast);
 }
@@ -6477,20 +6490,22 @@ label.modal-section-label,
 }
 
 .auto-explore-dismiss-btn {
-    margin-left: auto;
-    width: var(--h-sm);
-    height: var(--h-sm);
+    width: 24px;
+    height: 24px;
     padding: 0;
     border: none;
     border-radius: var(--r-sm);
     background: transparent;
     color: var(--c-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
     transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .auto-explore-dismiss-btn:hover {
-    background: var(--c-raised);
+    background: var(--c-border);
     color: var(--c-ink);
 }
 
@@ -6538,66 +6553,6 @@ label.modal-section-label,
     background: var(--c-primary-soft);
     color: var(--c-primary);
     border-color: var(--c-primary);
-}
-
-/* Back-to-Canvas Floating Pill */
-.back-to-canvas-pill {
-    position: absolute;
-    bottom: 16px;
-    left: 20px;
-    z-index: 45;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--s1);
-    padding: 4px 6px 4px 12px;
-    background: var(--c-surface);
-    border: 1px solid var(--c-border-strong);
-    border-radius: var(--r-full);
-    box-shadow: var(--shadow-pop);
-    transition: opacity var(--transition-base), transform var(--transition-base);
-}
-
-.back-to-canvas-pill.hidden {
-    display: none;
-}
-
-.back-to-canvas-action {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--s2);
-    background: transparent;
-    border: none;
-    padding: 4px 6px;
-    border-radius: var(--r-full);
-    color: var(--c-primary);
-    font-size: var(--fs-13);
-    font-weight: var(--fw-semi);
-    cursor: pointer;
-    transition: background-color var(--transition-fast), color var(--transition-fast);
-}
-
-.back-to-canvas-action:hover {
-    background: var(--c-primary-soft);
-    color: var(--c-primary-hover);
-}
-
-.back-to-canvas-dismiss {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    border-radius: var(--r-full);
-    background: transparent;
-    border: none;
-    color: var(--c-muted);
-    cursor: pointer;
-    transition: background-color var(--transition-fast), color var(--transition-fast);
-}
-
-.back-to-canvas-dismiss:hover {
-    background: var(--c-raised);
-    color: var(--c-ink);
 }
 
 /* Deep-Link Canvas Card Styles */
