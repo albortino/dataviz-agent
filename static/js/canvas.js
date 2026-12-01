@@ -22,8 +22,119 @@ function formatTimestamp(ts) {
     return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+function getViewLinkTargetLabel(card) {
+    const raw = String(card?.payload?.view || card?.payload?.targetView || card?.payload?.target || '').toLowerCase();
+    if (raw === 'explorer' || raw === 'graphic-walker' || raw === 'walker') {
+        return 'Explorer';
+    }
+    return 'Table';
+}
+
+function extractViewLinkChips(payload) {
+    if (!payload || typeof payload !== 'object') return [];
+    const chips = [];
+
+    if (Array.isArray(payload.chips)) {
+        for (const item of payload.chips) {
+            const text = typeof item === 'string' ? item : (item?.label || item?.text || item?.name || '');
+            if (text) chips.push(String(text));
+        }
+    }
+
+    if (Array.isArray(payload.filters)) {
+        for (const f of payload.filters) {
+            if (typeof f === 'string') {
+                if (f) chips.push(f);
+            } else if (f && typeof f === 'object') {
+                const col = f.column || f.field || f.name;
+                const op = f.op || f.operator || '=';
+                const val = f.value ?? f.values;
+                if (col && val !== undefined) chips.push(`${col} ${op} ${Array.isArray(val) ? val.join(', ') : val}`);
+                else if (col) chips.push(String(col));
+            }
+        }
+    } else if (payload.filters && typeof payload.filters === 'object') {
+        for (const [k, v] of Object.entries(payload.filters)) {
+            if (v !== undefined && v !== null && v !== '') chips.push(`${k}: ${Array.isArray(v) ? v.join(', ') : v}`);
+        }
+    }
+
+    const encodings = payload.encodings || payload.encoding;
+    if (Array.isArray(encodings)) {
+        for (const enc of encodings) {
+            if (enc) chips.push(typeof enc === 'string' ? enc : (enc.field || enc.column || enc.name || ''));
+        }
+    } else if (encodings && typeof encodings === 'object') {
+        for (const [channel, val] of Object.entries(encodings)) {
+            const field = typeof val === 'string' ? val : (val?.field || val?.column || val?.name || '');
+            if (field) chips.push(`${channel}: ${field}`);
+        }
+    }
+
+    if (payload.sort) {
+        if (typeof payload.sort === 'string') {
+            chips.push(`sort: ${payload.sort}`);
+        } else if (typeof payload.sort === 'object') {
+            const col = payload.sort.column || payload.sort.field;
+            if (col) chips.push(`sort: ${col}${payload.sort.asc === false ? ' desc' : ''}`);
+        }
+    }
+
+    if (chips.length === 0 && payload.intent && typeof payload.intent === 'object') {
+        for (const ch of ['x', 'y', 'color', 'size']) {
+            if (typeof payload.intent[ch] === 'string' && payload.intent[ch]) {
+                chips.push(`${ch}: ${payload.intent[ch]}`);
+            }
+        }
+        if (Array.isArray(payload.intent.filters)) {
+            for (const f of payload.intent.filters) {
+                const col = typeof f === 'string' ? f : (f?.column || f?.field);
+                if (col) chips.push(`filter: ${col}`);
+            }
+        }
+    }
+
+    if (chips.length === 0 && Array.isArray(payload.columns)) {
+        for (const col of payload.columns) {
+            if (col) chips.push(String(col));
+        }
+    }
+
+    return chips.filter(Boolean);
+}
+
+function defaultValidateViewLinkColumns(card, liveColumns) {
+    if (!liveColumns) return [];
+    const liveSet = new Set(Array.from(liveColumns, c => String(c)));
+    const payload = card?.payload || {};
+    const referenced = new Set();
+
+    const addRef = (col) => {
+        if (typeof col === 'string' && col.trim()) referenced.add(col.trim());
+    };
+
+    if (Array.isArray(payload.requiredColumns)) payload.requiredColumns.forEach(addRef);
+    if (Array.isArray(payload.columns)) payload.columns.forEach(addRef);
+    if (Array.isArray(payload.filters)) {
+        payload.filters.forEach(f => addRef(typeof f === 'string' ? f : (f?.column || f?.field || f?.name)));
+    } else if (payload.filters && typeof payload.filters === 'object') {
+        Object.keys(payload.filters).forEach(addRef);
+    }
+
+    const encodings = payload.encodings || payload.encoding;
+    if (encodings && typeof encodings === 'object' && !Array.isArray(encodings)) {
+        Object.values(encodings).forEach(v => addRef(typeof v === 'string' ? v : (v?.field || v?.column || v?.name)));
+    }
+    if (payload.sort && typeof payload.sort === 'object') {
+        addRef(payload.sort.column || payload.sort.field);
+    }
+
+    return Array.from(referenced).filter(col => !liveSet.has(col));
+}
+
 export class CanvasManager {
-    constructor({ container, onOpenVega, onOpenMermaid, onOpenSankey } = {}) {
+    constructor(options = {}) {
+        const { container, onOpenVega, onOpenMermaid, onOpenSankey, onOpenViewLink } = options;
         this.container = container;
         this.world = container ? container.querySelector('#canvas-world') : null;
         this.dock = container ? container.querySelector('#canvas-control-dock') : null;
@@ -33,6 +144,7 @@ export class CanvasManager {
         this.onOpenVega = onOpenVega;
         this.onOpenMermaid = onOpenMermaid;
         this.onOpenSankey = onOpenSankey;
+        this.onOpenViewLink = onOpenViewLink || null;
 
         this.cards = new Map();
         this.currentScale = 1.0;
@@ -167,26 +279,33 @@ export class CanvasManager {
         return this.addTextNote();
     }
 
-    addCard(cardDetail = {}, options = {}) {
-        if (!cardDetail) return null;
+    addCard(cardData = {}, options = {}) {
+        if (!cardData) return null;
 
-        const id = cardDetail.id || `card-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        const type = cardDetail.type || 'markdown';
+        const id = cardData.id || `card-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const type = cardData.type || 'markdown';
         const isText = (type === 'text');
-        const title = cardDetail.title || (isText ? 'Text' : (type === 'markdown' ? 'Note' : 'Insight Card'));
-        const width = cardDetail.width || (isText ? 320 : 440);
-        const height = cardDetail.height || (isText ? 160 : 320);
-        const zIndex = cardDetail.zIndex || ++this.nextZIndex;
-        const payload = cardDetail.payload ? JSON.parse(JSON.stringify(cardDetail.payload)) : {};
+        const isViewLink = (type === 'view-link');
+        const defaultTitle = isText
+            ? 'Text'
+            : (isViewLink ? `${getViewLinkTargetLabel(cardData)} View` : (type === 'markdown' ? 'Note' : 'Insight Card'));
+        const title = cardData.title || defaultTitle;
+        const defaultWidth = isText ? 320 : (isViewLink ? 460 : 440);
+        const defaultHeight = isText ? 160 : (isViewLink ? 168 : 320);
+        const width = Number.isFinite(cardData.width) ? cardData.width : defaultWidth;
+        const height = Number.isFinite(cardData.height) ? cardData.height : defaultHeight;
+        const zIndex = Number.isFinite(cardData.zIndex) ? cardData.zIndex : ++this.nextZIndex;
+        const payload = cardData.payload ? JSON.parse(JSON.stringify(cardData.payload)) : {};
         const source = {
-            origin: cardDetail.source?.origin || 'user',
-            datasetName: cardDetail.source?.datasetName || (isText ? 'Text Note' : ''),
-            timestamp: cardDetail.source?.timestamp || Date.now()
+            ...(cardData.source || {}),
+            origin: cardData.source?.origin || 'user',
+            datasetName: cardData.source?.datasetName || (isText ? 'Text Note' : ''),
+            timestamp: cardData.source?.timestamp || Date.now()
         };
 
-        // Determine coordinates: default to visible center if not specified
-        let x = cardDetail.x;
-        let y = cardDetail.y;
+        // Honor explicit finite coordinates so restored/auto-laid-out cards are not shifted
+        let x = Number.isFinite(cardData.x) ? cardData.x : undefined;
+        let y = Number.isFinite(cardData.y) ? cardData.y : undefined;
         if (x === undefined || y === undefined) {
             const count = this.cards.size;
             const viewW = this.container?.clientWidth || 800;
@@ -194,8 +313,8 @@ export class CanvasManager {
             const centerWorldX = (-this.panX + viewW / 2) / this.currentScale - (width / 2);
             const centerWorldY = (-this.panY + viewH / 2) / this.currentScale - (height / 2);
             const stagger = (count % 8) * 28;
-            x = Math.round(centerWorldX + stagger);
-            y = Math.round(centerWorldY + stagger);
+            if (x === undefined) x = Math.round(centerWorldX + stagger);
+            if (y === undefined) y = Math.round(centerWorldY + stagger);
         }
 
         const card = {
@@ -209,6 +328,7 @@ export class CanvasManager {
             zIndex,
             payload,
             source,
+            staleMissingColumns: Array.isArray(cardData.staleMissingColumns) ? [...cardData.staleMissingColumns] : [],
             el: null
         };
 
@@ -276,19 +396,61 @@ export class CanvasManager {
             markdown: 'Agent Insight',
             text: 'Text'
         };
-        const badgeLabel = typeLabels[card.type] || card.type.toUpperCase();
+        const isViewLink = card.type === 'view-link';
+        const viewLinkTarget = isViewLink ? getViewLinkTargetLabel(card) : '';
+        const badgeLabel = isViewLink ? viewLinkTarget : (typeLabels[card.type] || card.type.toUpperCase());
+        const badgeClass = isViewLink
+            ? `badge-card badge-view-link badge-view-link-${viewLinkTarget.toLowerCase()}`
+            : `badge-card badge-${card.type}`;
 
         const canOpenStudio = ['vega', 'mermaid', 'sankey'].includes(card.type);
         const isFromAgent = card.source?.origin === 'agent' || !!card.source?.chatId;
 
         header.innerHTML = `
-            <i class="fa-solid fa-grip-vertical drag-handle" title="Drag to move card"></i>
-            <span class="badge-card badge-${card.type}">${badgeLabel}</span>
+            <i class="fa-solid fa-grip-vertical drag-handle" title="Drag to move card" aria-hidden="true"></i>
+            <span class="${badgeClass}">${escapeHtml(badgeLabel)}</span>
             <span class="canvas-card-title" contenteditable="true" spellcheck="false" title="Click to rename">${escapeHtml(card.title)}</span>
-            ${isFromAgent ? '<button class="card-action-btn jump-chat-btn" title="Jump to message in chat"><i class="fa-solid fa-comment-dots"></i></button>' : ''}
-            ${canOpenStudio ? '<button class="card-action-btn open-studio-btn" title="Open in Studio"><i class="fa-solid fa-arrow-up-right-from-square"></i></button>' : ''}
-            <button class="card-action-btn delete-card-btn" title="Delete card"><i class="fa-solid fa-xmark"></i></button>
+            ${isFromAgent ? '<button class="card-action-btn jump-chat-btn" title="Jump to message in chat"><i class="fa-solid fa-comment-dots" aria-hidden="true"></i></button>' : ''}
+            ${canOpenStudio ? '<button class="card-action-btn open-studio-btn" title="Open in Studio"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></button>' : ''}
+            <button class="card-action-btn delete-card-btn" title="Delete card"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
         `;
+
+        if (isViewLink) {
+            const badgeEl = header.querySelector('.badge-view-link');
+            if (badgeEl) {
+                badgeEl.style.background = viewLinkTarget === 'Explorer' ? 'var(--badge-mermaid-bg, #f5f3ff)' : 'var(--c-primary-soft)';
+                badgeEl.style.color = viewLinkTarget === 'Explorer' ? 'var(--badge-mermaid, #7c3aed)' : 'var(--c-primary)';
+            }
+
+            const staleBadge = document.createElement('span');
+            staleBadge.className = 'canvas-card-stale-badge hidden';
+            staleBadge.style.color = 'var(--c-warn)';
+            staleBadge.style.background = 'var(--c-warn-bg)';
+            staleBadge.style.border = '1px solid var(--color-warning-border, #fde68a)';
+            staleBadge.style.fontSize = 'var(--fs-12)';
+            staleBadge.style.fontWeight = 'var(--fw-med)';
+            staleBadge.style.padding = '2px 6px';
+            staleBadge.style.borderRadius = 'var(--r-sm)';
+            staleBadge.style.alignItems = 'center';
+            staleBadge.style.gap = '4px';
+            staleBadge.style.whiteSpace = 'nowrap';
+
+            const staleIcon = document.createElement('i');
+            staleIcon.className = 'fa-solid fa-triangle-exclamation';
+            staleIcon.setAttribute('aria-hidden', 'true');
+            const staleText = document.createElement('span');
+            staleText.className = 'canvas-stale-badge-text';
+            staleBadge.appendChild(staleIcon);
+            staleBadge.appendChild(staleText);
+
+            const deleteBtnEl = header.querySelector('.delete-card-btn');
+            if (deleteBtnEl && header.insertBefore) {
+                header.insertBefore(staleBadge, deleteBtnEl);
+            } else {
+                header.appendChild(staleBadge);
+            }
+            this.updateViewLinkStaleBadge(card, header);
+        }
 
         // Title editing
         const titleSpan = header.querySelector('.canvas-card-title');
@@ -538,6 +700,80 @@ export class CanvasManager {
                 } else {
                     cardBody.innerHTML = `<div class="canvas-card-empty">No plot image</div>`;
                 }
+                break;
+            }
+
+            case 'view-link': {
+                const targetLabel = getViewLinkTargetLabel(card);
+                const desc = card.payload?.description || card.payload?.summary || card.payload?.subtitle || '';
+                const chips = extractViewLinkChips(card.payload);
+
+                const wrapper = document.createElement('div');
+                wrapper.className = 'canvas-view-link-body';
+                wrapper.style.display = 'flex';
+                wrapper.style.flexDirection = 'column';
+                wrapper.style.justifyContent = 'space-between';
+                wrapper.style.gap = 'var(--s2, 8px)';
+                wrapper.style.width = '100%';
+                wrapper.style.height = '100%';
+
+                if (desc) {
+                    const descEl = document.createElement('p');
+                    descEl.className = 'canvas-view-link-desc';
+                    descEl.style.margin = '0';
+                    descEl.style.fontSize = 'var(--fs-13)';
+                    descEl.style.color = 'var(--c-muted)';
+                    descEl.style.lineHeight = '1.4';
+                    descEl.textContent = desc;
+                    descEl.innerHTML = escapeHtml(desc);
+                    wrapper.appendChild(descEl);
+                }
+
+                const chipsEl = document.createElement('div');
+                chipsEl.className = `canvas-view-link-chips${chips.length === 0 ? ' hidden' : ''}`;
+                chipsEl.style.display = chips.length === 0 ? 'none' : 'flex';
+                chipsEl.style.flexWrap = 'wrap';
+                chipsEl.style.gap = '6px';
+                for (const chipText of chips) {
+                    const chip = document.createElement('span');
+                    chip.className = 'canvas-view-link-chip';
+                    chip.style.display = 'inline-flex';
+                    chip.style.alignItems = 'center';
+                    chip.style.padding = '2px 8px';
+                    chip.style.borderRadius = 'var(--r-full, 9999px)';
+                    chip.style.background = 'var(--c-raised)';
+                    chip.style.border = '1px solid var(--c-border)';
+                    chip.style.fontSize = 'var(--fs-12)';
+                    chip.style.color = 'var(--c-muted)';
+                    chip.textContent = chipText;
+                    chipsEl.appendChild(chip);
+                }
+                wrapper.appendChild(chipsEl);
+
+                const actionRow = document.createElement('div');
+                actionRow.className = 'canvas-view-link-actions';
+                actionRow.style.display = 'flex';
+                actionRow.style.justifyContent = 'flex-end';
+                actionRow.style.marginTop = 'auto';
+
+                const openBtn = document.createElement('button');
+                openBtn.type = 'button';
+                openBtn.className = 'button canvas-view-link-open-btn';
+                openBtn.style.gap = '6px';
+                openBtn.style.height = 'var(--h-sm)';
+                openBtn.style.fontSize = 'var(--fs-13)';
+                const ctaLabel = card.payload?.ctaLabel || `Open in ${targetLabel}`;
+                openBtn.innerHTML = `<i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i><span>${escapeHtml(ctaLabel)}</span>`;
+                openBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+                openBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+                openBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    this.openInStudio(card);
+                });
+
+                actionRow.appendChild(openBtn);
+                wrapper.appendChild(actionRow);
+                cardBody.appendChild(wrapper);
                 break;
             }
 
@@ -876,6 +1112,50 @@ export class CanvasManager {
             this.onOpenMermaid?.(card.payload?.code || card.payload?.svgString, card.id);
         } else if (card.type === 'sankey') {
             this.onOpenSankey?.(card.payload, card.id);
+        } else if (card.type === 'view-link') {
+            this.onOpenViewLink?.(card);
+        }
+    }
+
+    updateViewLinkStaleBadge(card, rootEl = card?.el) {
+        if (!card || card.type !== 'view-link' || !rootEl) return;
+        const badgeEl = rootEl.querySelector('.canvas-card-stale-badge');
+        if (!badgeEl) return;
+
+        const missing = Array.isArray(card.staleMissingColumns)
+            ? card.staleMissingColumns.filter(Boolean)
+            : [];
+        const hasMissing = missing.length > 0;
+        const textSpan = badgeEl.querySelector('.canvas-stale-badge-text');
+
+        badgeEl.classList.toggle('hidden', !hasMissing);
+        badgeEl.style.display = hasMissing ? 'inline-flex' : 'none';
+
+        if (hasMissing) {
+            const label = `Missing column: ${missing.join(', ')}`;
+            badgeEl.title = label;
+            if (textSpan) {
+                textSpan.textContent = label;
+            } else {
+                badgeEl.textContent = label;
+            }
+        } else {
+            badgeEl.title = '';
+            if (textSpan) textSpan.textContent = '';
+        }
+    }
+
+    refreshViewLinkBadges(liveColumns, validateFn) {
+        for (const card of this.cards.values()) {
+            if (card.type !== 'view-link') continue;
+            const rawResult = typeof validateFn === 'function'
+                ? validateFn(card, liveColumns)
+                : defaultValidateViewLinkColumns(card, liveColumns);
+            const missingColumns = Array.isArray(rawResult)
+                ? rawResult
+                : (Array.isArray(rawResult?.missingColumns) ? rawResult.missingColumns : []);
+            card.staleMissingColumns = missingColumns;
+            this.updateViewLinkStaleBadge(card);
         }
     }
 
@@ -990,8 +1270,8 @@ export class CanvasManager {
                 width: c.width,
                 height: c.height,
                 zIndex: c.zIndex,
-                source: c.source,
-                payload: c.payload
+                source: c.source ? JSON.parse(JSON.stringify(c.source)) : {},
+                payload: c.payload ? JSON.parse(JSON.stringify(c.payload)) : {}
             }))
         };
     }

@@ -24,7 +24,7 @@ const CHART_TYPES = {
         icon: 'fa-code-fork',
         cardClass: '',
         copyTitle: 'Copy Mermaid Syntax',
-        openTitle: 'Open in Mermaid Workbench',
+        openTitle: 'Open in Charts',
         render: async (targetEl, code) => {
             if (!code || !window.mermaid) return;
             const { svg } = await window.mermaid.render(`svg-${targetEl.id}`, code);
@@ -37,7 +37,7 @@ const CHART_TYPES = {
         icon: 'fa-chart-line',
         cardClass: 'chat-vega-card',
         copyTitle: 'Copy Vega-Lite JSON',
-        openTitle: 'Open in Vega Studio',
+        openTitle: 'Open in Charts',
         render: async (targetEl, specString, mgr) => {
             if (!specString || !window.vegaEmbed) return;
             let spec = typeof specString === 'string' ? JSON.parse(specString) : specString;
@@ -93,6 +93,7 @@ export class AgentManager {
         this.getDatasetName = options.getDatasetName || null;
         this.onOpenMermaid = options.onOpenMermaid || (() => { });
         this.onOpenVega = options.onOpenVega || (() => { });
+        this.onStartAutoExplore = options.onStartAutoExplore || null;
         this.agentAvailable = false;
         this.activeModel = 'Unknown';
         this._chatHistoryCache = null;
@@ -299,6 +300,30 @@ export class AgentManager {
         if (settingsModal) settingsModal.classList.remove('hidden');
     }
 
+    /** Return true when a browser-direct API key or local endpoint URL is configured. */
+    hasBrowserApiKey() {
+        let apiKey = '';
+        let baseUrl = '';
+        try {
+            apiKey = (localStorage.getItem('ai_api_key') || '').trim();
+            baseUrl = (localStorage.getItem('ai_base_url') || '').trim();
+        } catch (e) { }
+
+        if (!apiKey && typeof document !== 'undefined') {
+            apiKey = (document.getElementById('ai-api-key')?.value || '').trim();
+        }
+        if (!baseUrl && typeof document !== 'undefined') {
+            baseUrl = (
+                document.getElementById('ai-adv-base-url')?.value ||
+                document.getElementById('ai-base-url')?.value ||
+                ''
+            ).trim();
+        }
+
+        const isLocal = baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1');
+        return Boolean(apiKey || isLocal);
+    }
+
     setChatBusy(isBusy) {
         if (this.chatInput) this.chatInput.disabled = isBusy;
         if (this.sendBtn) this.sendBtn.disabled = isBusy;
@@ -322,6 +347,9 @@ export class AgentManager {
                 Ask questions about your data, generate interactive charts, or inspect statistics. Click a starter or type below:
             </p>
             <div class="agent-prompt-chips">
+                <button type="button" class="agent-prompt-chip agent-starter-btn" data-action="auto-explore">
+                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span>Draft Story (Auto-Explore)</span>
+                </button>
                 <button type="button" class="agent-prompt-chip" data-prompt="Summarize this dataset: row count, key columns, and top distributions">
                     <i class="fa-solid fa-chart-pie"></i><span>Summarize dataset</span>
                 </button>
@@ -496,7 +524,7 @@ export class AgentManager {
           <div class="chat-plot-header">
             <span><i class="fa-solid fa-chart-line text-primary-icon"></i>Matplotlib Chart ${index > 1 ? '#' + index : ''}</span>
             <div class="chat-mermaid-actions">
-              <button class="button icon-button chat-pin-chart-btn" id="pin-${id}" title="Pin plot to Insight Canvas">
+              <button class="button icon-button chat-pin-chart-btn" id="pin-${id}" title="Pin plot to Canvas">
                 <i class="fa-solid fa-thumbtack"></i> Pin
               </button>
               ${hasCode ? `
@@ -813,7 +841,7 @@ plt.show()`;
           <div class="chat-mermaid-header">
             <span><i class="fa-solid ${conf.icon} chat-mermaid-title-icon"></i>${conf.title}</span>
             <div class="chat-mermaid-actions">
-              <button class="button icon-button chat-pin-chart-btn" id="pin-${chartId}" title="Pin to Insight Canvas"><i class="fa-solid fa-thumbtack"></i> Pin</button>
+              <button class="button icon-button chat-pin-chart-btn" id="pin-${chartId}" title="Pin to Canvas"><i class="fa-solid fa-thumbtack"></i> Pin</button>
               <button class="button icon-button" id="copy-${chartId}" title="${conf.copyTitle}"><i class="fa-regular fa-copy"></i> Copy</button>
               <button class="button icon-button" id="open-${chartId}" title="${conf.openTitle}"><i class="fa-solid fa-arrow-up-right-from-square"></i> Open</button>
             </div>
@@ -1092,7 +1120,7 @@ plt.show()`;
         const proposalsHtml = (proposals || []).map(p => this.renderColumnProposalCard(p)).join('');
 
         const pinBtnHtml = content ? `
-            <button class="chat-msg-pin-btn button icon-button" title="Pin finding to Insight Canvas">
+            <button class="chat-msg-pin-btn button icon-button" title="Pin finding to Canvas">
                 <i class="fa-solid fa-thumbtack"></i>
             </button>` : '';
 
@@ -1728,6 +1756,12 @@ plt.show()`;
 
         if (this.messagesContainer) {
             this.messagesContainer.addEventListener('click', (e) => {
+                const starterBtn = e.target.closest('.agent-starter-btn');
+                if (starterBtn) {
+                    this.onStartAutoExplore?.();
+                    return;
+                }
+
                 const chip = e.target.closest('.agent-prompt-chip');
                 if (chip && chip.dataset.prompt) {
                     if (this.chatInput) {

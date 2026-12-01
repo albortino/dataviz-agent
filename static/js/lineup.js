@@ -142,6 +142,73 @@ export class LineUpManager {
     }
 
     /**
+     * Export serialized LineUp ranking state
+     */
+    dumpState() {
+        return this.instance && typeof this.instance.dump === 'function' ? this.instance.dump() : null;
+    }
+
+    /**
+     * Apply declarative intent actions (reset, sort, filter, group) to the active ranking
+     */
+    applyIntentActions(actions = []) {
+        if (!Array.isArray(actions) || actions.length === 0) {
+            return { applied: 0, skippedColumns: [] };
+        }
+        const ranking = this.instance?.data?.getFirstRanking?.();
+        if (!ranking) {
+            const skippedColumns = actions.map(a => a?.column).filter(Boolean);
+            return { applied: 0, skippedColumns: [...new Set(skippedColumns)] };
+        }
+
+        const cols = [
+            ...(Array.isArray(ranking.children) ? ranking.children : []),
+            ...(Array.isArray(ranking.flatColumns) ? ranking.flatColumns : [])
+        ];
+        const findCol = (name) => cols.find(c => c?.desc?.column === name || c?.desc?.label === name);
+
+        let applied = 0;
+        const skipped = new Set();
+
+        for (const action of actions) {
+            if (!action || typeof action !== 'object') continue;
+            if (action.type === 'reset') {
+                if (typeof ranking.clearFilters === 'function') ranking.clearFilters();
+                if (typeof ranking.clearSortCriteria === 'function') ranking.clearSortCriteria();
+                else if (typeof ranking.setSortCriteria === 'function') ranking.setSortCriteria([]);
+                if (typeof ranking.clearGroupCriteria === 'function') ranking.clearGroupCriteria();
+                else if (typeof ranking.setGroupCriteria === 'function') ranking.setGroupCriteria([]);
+                for (const col of cols) {
+                    if (typeof col?.setFilter === 'function') col.setFilter(null);
+                }
+                applied++;
+                continue;
+            }
+
+            const colName = action.column;
+            const col = colName ? findCol(colName) : null;
+            if (!col) {
+                if (colName) skipped.add(colName);
+                continue;
+            }
+
+            if (action.type === 'sort' && typeof col.sortByMe === 'function') {
+                col.sortByMe(action.ascending !== false);
+                applied++;
+            } else if (action.type === 'filter' && typeof col.setFilter === 'function') {
+                col.setFilter(action.filter ?? null);
+                applied++;
+            } else if (action.type === 'group' && typeof col.groupByMe === 'function') {
+                col.groupByMe();
+                applied++;
+            }
+        }
+
+        this.update();
+        return { applied, skippedColumns: [...skipped] };
+    }
+
+    /**
      * Trigger redraw / layout update
      */
     update() {

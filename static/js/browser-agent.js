@@ -271,10 +271,54 @@ export const BROWSER_TOOLS = [
     }
 ];
 
+export const PUBLISH_CANVAS_STORY_TOOL = {
+    type: 'function',
+    function: {
+        name: 'publish_canvas_story',
+        description: 'Publishes the synthesized data exploration story and visual findings onto the Canvas storyboard.',
+        parameters: {
+            type: 'object',
+            properties: {
+                headline: { type: 'string', description: 'Concise overall takeaway headline for the storyboard.' },
+                summary_markdown: { type: 'string', description: 'Executive summary markdown with key metrics and takeaways.' },
+                sections: {
+                    type: 'array',
+                    description: 'Ordered analytical finding sections.',
+                    items: {
+                        type: 'object',
+                        properties: {
+                            title: { type: 'string', description: 'Section heading or insight title.' },
+                            narrative: { type: 'string', description: 'Concise markdown narrative explaining the finding.' },
+                            vega_spec: { type: 'object', description: 'Optional Vega-Lite specification (omit data.values).' },
+                            view_link: {
+                                type: 'object',
+                                description: 'Optional deep link to open a configured Table or Explorer view.',
+                                properties: {
+                                    targetView: { type: 'string', enum: ['table', 'explorer'] },
+                                    label: { type: 'string' },
+                                    description: { type: 'string' },
+                                    chips: { type: 'array', items: { type: 'string' } },
+                                    intent: { type: 'object' }
+                                },
+                                required: ['targetView', 'label', 'intent']
+                            }
+                        },
+                        required: ['title', 'narrative']
+                    }
+                }
+            },
+            required: ['headline', 'summary_markdown', 'sections']
+        }
+    }
+};
+
 export function getActiveBrowserTools(activeSkills = ['dataviz', 'data-audit']) {
     const hasAudit = activeSkills.includes('data-audit');
-    if (hasAudit) return BROWSER_TOOLS;
-    return BROWSER_TOOLS.filter(t => t.function.name !== 'audit_dataset');
+    const hasAutoExplore = activeSkills.includes('auto-explore');
+    const base = hasAudit
+        ? BROWSER_TOOLS
+        : BROWSER_TOOLS.filter(t => t.function.name !== 'audit_dataset');
+    return hasAutoExplore ? [...base, PUBLISH_CANVAS_STORY_TOOL] : base;
 }
 
 /**
@@ -358,6 +402,58 @@ export async function executeBrowserTool(callName, callArgs, duckdbEngine) {
     }
 }
 
+const REQUEST_TIMEOUT_MS = 45000;
+const DUPLICATE_CALL_HINT = 'Already executed with identical arguments; synthesize findings or query a different slice.';
+
+function stableStringify(val) {
+    if (val === null || typeof val !== 'object') return JSON.stringify(val);
+    if (Array.isArray(val)) return `[${val.map(stableStringify).join(',')}]`;
+    const keys = Object.keys(val).sort();
+    return `{${keys.map(k => `${JSON.stringify(k)}:${stableStringify(val[k])}`).join(',')}}`;
+}
+
+function createRequestAbortSignal(externalSignal, timeoutMs = REQUEST_TIMEOUT_MS) {
+    const timeoutController = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+        timedOut = true;
+        timeoutController.abort(new Error(`Request timeout after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    let signal = timeoutController.signal;
+    let removeListeners = null;
+
+    if (externalSignal) {
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+            signal = AbortSignal.any([externalSignal, timeoutController.signal]);
+        } else {
+            const combined = new AbortController();
+            const onExternal = () => combined.abort(externalSignal.reason);
+            const onTimeout = () => combined.abort(timeoutController.signal.reason);
+            if (externalSignal.aborted) {
+                combined.abort(externalSignal.reason);
+            } else {
+                externalSignal.addEventListener('abort', onExternal, { once: true });
+                timeoutController.signal.addEventListener('abort', onTimeout, { once: true });
+                removeListeners = () => {
+                    externalSignal.removeEventListener('abort', onExternal);
+                    timeoutController.signal.removeEventListener('abort', onTimeout);
+                };
+            }
+            signal = combined.signal;
+        }
+    }
+
+    return {
+        signal,
+        didTimeout: () => timedOut,
+        cleanup: () => {
+            clearTimeout(timer);
+            removeListeners?.();
+        }
+    };
+}
+
 /**
  * Runs a multi-step ReAct agent loop entirely in the browser
  */
@@ -370,16 +466,24 @@ export async function runBrowserDirectAgent({
     apiVersion,
     activeSkills = ['dataviz', 'data-audit'],
     duckdbEngine,
-    onProgress
+    onProgress,
+    abortSignal
 }) {
     if (!duckdbEngine || !duckdbEngine.isReady()) {
         throw new Error('DuckDB-Wasm engine is not ready. Please wait a moment or reload your data.');
+    }
+
+    const logs = [];
+    const proposals = [];
+    if (abortSignal?.aborted) {
+        return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
     }
 
     const key = (apiKey || '').trim();
     const url = (baseUrl || '').trim();
     const mdl = (model || '').trim() || 'gpt-4o';
     const isAzure = isAzureEndpoint(url);
+    const isAutoExplore = activeSkills.includes('auto-explore');
 
     // Retrieve dataset schema and profile
     const schemaList = await duckdbEngine.getSchema();
@@ -396,13 +500,17 @@ FULL DATASET PROFILE & PRE-COMPUTED METRICS:
 ${datasetProfile}
 
 ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
-- The user is interacting with an interactive Data Workbench.
+- The user is working in a 4-view Data Workbench:
+  1. Table: interactive ranked tabular explorer (sort, filter, group, derived columns).
+  2. Explorer: drag-and-drop visual chart builder for dimensions and measures.
+  3. Charts: declarative charting engines (Vega-Lite, Sankey, Mermaid, Particles).
+  4. Canvas: spatial storyboard pinboard for markdown notes, charts, and deep links back to Table/Explorer.
 - Analytical queries run directly on the full dataset using DuckDB-Wasm (table 'dataset').
-- When the user asks for charts, plots, or visual summaries, generate a complete Vega-Lite specification in a \`\`\`vega-lite ... \`\`\` code block. Do NOT hardcode the entire dataset in values; omit data.values or leave it empty, and the workbench will automatically bind the active dataset to your chart spec.
-- When the user asks for flow diagrams, architectures, or process charts, generate a Mermaid diagram in a \`\`\`mermaid ... \`\`\` code block.
+- When generating Vega-Lite charts, provide a complete specification without hardcoding all dataset rows in data.values; the workbench binds the active dataset automatically.
+- For flow diagrams or process topologies, generate a Mermaid diagram in a \`\`\`mermaid ... \`\`\` code block.
 - You are running in direct browser mode without Python backend access. Do not call execute_python_code or write Python scripts.
-- DATASET MODIFICATIONS: If the user asks to add, calculate, or derive a new column or metric, invoke \`propose_column(column_name, sql_expression, description)\`. This runs a safe dry-run preview and presents an interactive confirmation card for the user to commit the column to the active dataset.
-- Present direct, concise answers without redundant filler text.`;
+- DATASET MODIFICATIONS: If the user asks to derive a new column, invoke \`propose_column(column_name, sql_expression, description)\` to preview and confirm safely.
+${isAutoExplore ? '- AUTO-EXPLORE MODE: Run targeted SQL/statistical checks to uncover key patterns, then conclude by calling `publish_canvas_story` with a concise headline, summary_markdown, and grounded sections (each with optional vega_spec and view_link).' : '- Present direct, concise answers without redundant filler text.'}`;
 
     let messages = [];
     if (Array.isArray(inputMessages) && inputMessages.length > 0) {
@@ -435,35 +543,67 @@ ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
 
     const tools = getActiveBrowserTools(activeSkills);
     const maxSteps = 10;
-    const logs = [];
-    const proposals = [];
+    let storyPayload = null;
+    let lastToolCallKey = null;
+    const toolCallCounts = new Map();
+
+    const loadDfHead = async () => {
+        try {
+            return await duckdbEngine.queryRows('SELECT * FROM dataset LIMIT 5;');
+        } catch {
+            return [];
+        }
+    };
 
     for (let step = 0; step < maxSteps; step++) {
+        if (abortSignal?.aborted) {
+            return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
+        }
+
         const isLastStep = (step === maxSteps - 1);
+        const forcePublish = isLastStep && isAutoExplore && !storyPayload;
+
         const requestBody = {
             model: mdl,
             messages: messages,
-            tools: !isLastStep ? tools : undefined,
-            tool_choice: !isLastStep ? 'auto' : 'none',
             temperature: 0.1
         };
 
+        if (forcePublish) {
+            requestBody.tools = [PUBLISH_CANVAS_STORY_TOOL];
+            requestBody.tool_choice = { type: 'function', function: { name: 'publish_canvas_story' } };
+        } else if (!isLastStep) {
+            requestBody.tools = tools;
+            requestBody.tool_choice = 'auto';
+        }
+
+        const reqAbort = createRequestAbortSignal(abortSignal, REQUEST_TIMEOUT_MS);
         let response;
         try {
             response = await fetch(requestUrl, {
                 method: 'POST',
                 headers: headers,
-                body: JSON.stringify(requestBody)
+                body: JSON.stringify(requestBody),
+                signal: reqAbort.signal
             });
         } catch (fetchErr) {
+            reqAbort.cleanup();
+            if (abortSignal?.aborted || (fetchErr?.name === 'AbortError' && !reqAbort.didTimeout())) {
+                return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
+            }
+            if (reqAbort.didTimeout() || fetchErr?.name === 'AbortError') {
+                throw new Error('LLM request timed out after 45s.');
+            }
             if (fetchErr.name === 'TypeError') {
+                const origin = typeof window !== 'undefined' && window.location ? window.location.origin : 'unknown';
                 throw new Error(
                     `Direct browser connection failed (Network or CORS error). ` +
-                    `Ensure your machine is connected to the VPN and that CORS is enabled on ${url} for origin "${window.location.origin}".`
+                    `Ensure your machine is connected to the VPN and that CORS is enabled on ${url} for origin "${origin}".`
                 );
             }
             throw fetchErr;
         }
+        reqAbort.cleanup();
 
         if (!response.ok) {
             const errData = await response.json().catch(() => ({}));
@@ -479,7 +619,7 @@ ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
 
         const msg = choice.message;
 
-        if (msg.tool_calls && msg.tool_calls.length > 0 && !isLastStep) {
+        if (msg.tool_calls && msg.tool_calls.length > 0 && (!isLastStep || forcePublish)) {
             messages.push({
                 role: 'assistant',
                 content: msg.content || null,
@@ -492,6 +632,10 @@ ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
             }
 
             for (const tc of msg.tool_calls) {
+                if (abortSignal?.aborted) {
+                    return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
+                }
+
                 const funcName = tc.function.name;
                 let funcArgs = {};
                 try {
@@ -500,16 +644,57 @@ ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
                     funcArgs = {};
                 }
 
+                if (funcName === 'publish_canvas_story') {
+                    const hasValidSections = Array.isArray(funcArgs?.sections);
+                    if (!hasValidSections && !isLastStep) {
+                        const errMsg = 'Validation Error: publish_canvas_story requires a sections array.';
+                        logs.push(`Step ${step + 1} [Canvas]: ${errMsg}`);
+                        messages.push({ role: 'tool', tool_call_id: tc.id, content: errMsg });
+                        continue;
+                    }
+                    storyPayload = {
+                        headline: String(funcArgs?.headline || 'Dataset Exploration Story'),
+                        summary_markdown: String(funcArgs?.summary_markdown || ''),
+                        sections: hasValidSections ? funcArgs.sections : []
+                    };
+                    logs.push(`Step ${step + 1} [Canvas]: publish_canvas_story(${storyPayload.sections.length} sections)`);
+                    if (onProgress) {
+                        onProgress({ step: step + 1, toolNames: 'publish_canvas_story', storyPayload });
+                    }
+                    const dfHead = await loadDfHead();
+                    return {
+                        status: 'completed',
+                        answer: msg.content || storyPayload.summary_markdown || storyPayload.headline,
+                        logs,
+                        images: [],
+                        code_blocks: [],
+                        df_head: dfHead,
+                        proposals,
+                        storyPayload,
+                        aborted: false
+                    };
+                }
+
+                const callKey = `${funcName}:${stableStringify(funcArgs)}`;
+                const callCount = (toolCallCounts.get(callKey) || 0) + 1;
+                toolCallCounts.set(callKey, callCount);
+                const isDuplicate = (callKey === lastToolCallKey) || callCount > 2;
+                lastToolCallKey = callKey;
+
                 logs.push(`Step ${step + 1} [DuckDB-Wasm]: ${funcName}(${JSON.stringify(funcArgs)})`);
                 let outputStr = '';
-                try {
-                    outputStr = await executeBrowserTool(funcName, funcArgs, duckdbEngine);
-                } catch (execErr) {
-                    outputStr = `Tool Execution Error: ${execErr.message}`;
+                if (isDuplicate) {
+                    outputStr = DUPLICATE_CALL_HINT;
+                } else {
+                    try {
+                        outputStr = await executeBrowserTool(funcName, funcArgs, duckdbEngine);
+                    } catch (execErr) {
+                        outputStr = `Tool Execution Error: ${execErr.message}`;
+                    }
                 }
 
                 logs.push(`Observation: ${outputStr.slice(0, 400)}`);
-                if (funcName === 'propose_column') {
+                if (funcName === 'propose_column' && !isDuplicate) {
                     try {
                         const parsed = JSON.parse(outputStr);
                         if (parsed && parsed.valid) {
@@ -526,13 +711,7 @@ ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
         } else {
             const rawAnswer = msg.content || 'Analysis complete.';
             logs.push(`Step ${step + 1} [Answer]: ${rawAnswer.slice(0, 200)}...`);
-
-            let dfHead = [];
-            try {
-                dfHead = await duckdbEngine.queryRows('SELECT * FROM dataset LIMIT 5;');
-            } catch {
-                dfHead = [];
-            }
+            const dfHead = await loadDfHead();
 
             return {
                 status: 'completed',
@@ -541,7 +720,9 @@ ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
                 images: [],
                 code_blocks: [],
                 df_head: dfHead,
-                proposals: proposals
+                proposals: proposals,
+                storyPayload,
+                aborted: false
             };
         }
     }

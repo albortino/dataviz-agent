@@ -22,6 +22,8 @@ import { AgentManager } from './js/agent.js?v=20261020_v6';
 import { SettingsManager } from './js/settings.js';
 import { CanvasManager } from './js/canvas.js';
 import { exportSession, validateDatasetForSession, restoreSessionState } from './js/session.js';
+import { AutoExploreController } from './js/auto-explore.js';
+import { hydrateViewLink, buildViewLinkSnapshotCard, validateViewLink } from './js/deep-link.js';
 
 const isInternalColumn = c => c === 'GL_ORDINAL' || c === '_unit_id' || (typeof c === 'string' && c.startsWith('__'));
 
@@ -29,9 +31,10 @@ window.duckdbEngine = duckdbEngine;
 
 document.addEventListener('DOMContentLoaded', () => {
     // Navigation & Container Elements
+    const headerBrandBtn = document.getElementById('header-brand');
+    const welcomeReturnBtn = document.getElementById('welcome-return-btn');
     const showLineupBtn = document.getElementById('show-lineup-btn');
     const showGraphicwalkerBtn = document.getElementById('show-graphicwalker-btn');
-    const showSanddanceBtn = document.getElementById('show-sanddance-btn');
     const plotsSplitHub = document.getElementById('plots-split-hub');
     const plotsPrimaryBtn = document.getElementById('plots-primary-btn');
     const plotsPrimaryIcon = document.getElementById('plots-primary-icon');
@@ -41,17 +44,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const plotsItemVega = document.getElementById('plots-item-vega');
     const plotsItemSankey = document.getElementById('plots-item-sankey');
     const plotsItemMermaid = document.getElementById('plots-item-mermaid');
+    const plotsItemSanddance = document.getElementById('plots-item-sanddance');
     const showAgentBtn = document.getElementById('show-agent-btn');
     const showCanvasBtn = document.getElementById('show-canvas-btn');
     const headerSpecToggleBtn = document.getElementById('header-spec-toggle-btn');
     const headerControlsToggleBtn = document.getElementById('header-controls-toggle-btn');
     const headerControlsLabel = document.getElementById('header-controls-label');
-    const visualViewButtons = [showLineupBtn, showGraphicwalkerBtn, showSanddanceBtn, plotsPrimaryBtn, showCanvasBtn];
+    const visualViewButtons = [showLineupBtn, showGraphicwalkerBtn, plotsPrimaryBtn, showCanvasBtn];
     // Note: plotsMenuToggleBtn is intentionally NOT in allViewButtons. Disabled
     // buttons never fire click events, so including the Charts engine picker
     // would make the dropdown unopenable. The picker stays enabled so users
     // can always switch engines; engine items no-op until data is loaded.
-    const allViewButtons = [showLineupBtn, showGraphicwalkerBtn, showSanddanceBtn, plotsPrimaryBtn, showCanvasBtn, showAgentBtn, headerControlsToggleBtn, headerSpecToggleBtn];
+    const allViewButtons = [showLineupBtn, showGraphicwalkerBtn, plotsPrimaryBtn, showCanvasBtn, showAgentBtn, headerControlsToggleBtn, headerSpecToggleBtn];
 
     // Tool View Containers
     const lineupContainer = document.getElementById('lineup-container');
@@ -73,6 +77,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const emptyDemoBtn = document.getElementById('empty-demo-btn');
 
     const lineupRoot = document.getElementById('lineup-root');
+    const autoExploreStrip = document.getElementById('auto-explore-strip');
+    const autoExploreStatusPill = document.getElementById('auto-explore-status-pill');
+    const pinTableToCanvasBtn = document.getElementById('pin-table-to-canvas-btn');
+    const pinExplorerToCanvasBtn = document.getElementById('pin-explorer-to-canvas-btn');
+    const backToCanvasPill = document.getElementById('back-to-canvas-pill');
+    const backToCanvasBtn = document.getElementById('back-to-canvas-btn');
+    const backToCanvasDismissBtn = document.getElementById('back-to-canvas-dismiss-btn');
 
     // Top Controls & Categorized Dropdowns
     const fileInput = document.getElementById('csv-file-input');
@@ -218,9 +229,95 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    const getLiveColumns = () => {
+        if (!currentData || currentData.length === 0) return [];
+        return Object.keys(currentData[0]).filter(c => !isInternalColumn(c));
+    };
+
+    let workspaceToastTimeout = null;
+    function showWorkspaceToast(message, actionOrVariant = null) {
+        if (typeof document === 'undefined') return;
+        let toast = document.getElementById('canvas-toast-msg');
+        if (!toast) {
+            toast = document.createElement('div');
+            toast.id = 'canvas-toast-msg';
+            toast.className = 'canvas-toast';
+            document.body.appendChild(toast);
+        }
+        toast.replaceChildren();
+        const icon = document.createElement('i');
+        if (actionOrVariant === 'warning') {
+            icon.className = 'fa-solid fa-triangle-exclamation';
+        } else if (actionOrVariant === 'error') {
+            icon.className = 'fa-solid fa-circle-exclamation';
+        } else {
+            icon.className = 'fa-solid fa-thumbtack';
+        }
+        icon.setAttribute('aria-hidden', 'true');
+        const label = document.createElement('span');
+        label.textContent = message;
+        toast.append(icon, label);
+
+        const hasAction = actionOrVariant && typeof actionOrVariant === 'object'
+            && actionOrVariant.label && typeof actionOrVariant.onClick === 'function';
+        if (hasAction) {
+            toast.classList.add('has-action');
+            const actionBtn = document.createElement('button');
+            actionBtn.type = 'button';
+            actionBtn.className = 'canvas-toast-action';
+            actionBtn.textContent = actionOrVariant.label;
+            actionBtn.addEventListener('click', () => {
+                toast.classList.remove('visible');
+                actionOrVariant.onClick();
+            });
+            toast.appendChild(actionBtn);
+        } else {
+            toast.classList.remove('has-action');
+        }
+
+        toast.classList.add('visible');
+        clearTimeout(workspaceToastTimeout);
+        workspaceToastTimeout = setTimeout(() => {
+            toast.classList.remove('visible');
+        }, hasAction ? 4500 : 2800);
+    }
+
+    function showBackToCanvasPill() {
+        if (backToCanvasPill) backToCanvasPill.classList.remove('hidden');
+    }
+
+    function hideBackToCanvasPill() {
+        if (backToCanvasPill) backToCanvasPill.classList.add('hidden');
+    }
+
+    function openViewLinkCard(card) {
+        return hydrateViewLink(card, {
+            liveColumns: getLiveColumns(),
+            datasetSchema: (() => {
+                const cols = getLiveColumns();
+                const sample = currentData?.[0] || {};
+                return cols.map(name => ({ name, type: detectType(sample[name]) }));
+            })(),
+            switchToView: activateViewByName,
+            lineupMgr,
+            restoreLineup: restoreLineupWithDump,
+            explorerMgr: graphicWalkerMgr,
+            showToast: (msg, actionOrVariant) => showWorkspaceToast(msg, actionOrVariant),
+            onHydrated: (hydratedArg) => {
+                const view = typeof hydratedArg === 'string'
+                    ? hydratedArg
+                    : (hydratedArg?.payload?.targetView || card?.payload?.targetView);
+                if (view === 'table' || view === 'lineup' || view === 'explorer' || view === 'graphic-walker' || view === 'graphicwalker') {
+                    showBackToCanvasPill();
+                }
+            }
+        });
+    }
+
     const settingsMgr = new SettingsManager({
         onSettingsSaved: () => {
             agentMgr.checkAvailability();
+            autoExploreCtrl.refreshStrip();
         }
     });
 
@@ -242,8 +339,39 @@ document.addEventListener('DOMContentLoaded', () => {
                 sankeyMgr.renderChart();
             }
             showSankey();
-        }
+        },
+        onOpenViewLink: openViewLinkCard
     });
+
+    const autoExploreCtrl = new AutoExploreController({
+        stripEl: autoExploreStrip,
+        statusPillEl: autoExploreStatusPill,
+        getData,
+        getSchema: () => {
+            const cols = getLiveColumns();
+            const sample = currentData?.[0] || {};
+            return cols.map(name => ({ name, type: detectType(sample[name]) }));
+        },
+        getCanvasManager: () => canvasMgr,
+        getAgentConfig: () => ({
+            hasKey: typeof agentMgr.hasBrowserApiKey === 'function'
+                ? agentMgr.hasBrowserApiKey()
+                : Boolean((localStorage.getItem('ai_api_key') || '').trim()),
+            apiKey: localStorage.getItem('ai_api_key') || '',
+            baseUrl: localStorage.getItem('ai_base_url') || '',
+            model: localStorage.getItem('ai_model') || '',
+            apiVersion: localStorage.getItem('ai_api_version') || '',
+            duckdbEngine: window.duckdbEngine || duckdbEngine
+        }),
+        switchToView: activateViewByName,
+        openSettingsModal: () => {
+            settingsMgr.loadSavedSettings();
+            if (settingsMgr.settingsModal) settingsMgr.settingsModal.classList.remove('hidden');
+        },
+        showToast: (msg, action) => showWorkspaceToast(msg, action),
+        onOpenViewLink: openViewLinkCard
+    });
+    agentMgr.onStartAutoExplore = () => autoExploreCtrl.startRun('');
 
     // Initialize modules
     lineupMgr.init();
@@ -309,6 +437,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (agentMgr && typeof agentMgr.renderPreviewTable === 'function') {
             agentMgr.renderPreviewTable(data.slice(0, 5));
         }
+        canvasMgr.refreshViewLinkBadges?.(getLiveColumns(), validateViewLink);
         updateDatasetIndicator(currentDatasetName, data.length);
     });
 
@@ -324,7 +453,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const plotsConfig = {
         vega: { label: 'Charts', icon: 'fa-chart-simple', elem: plotsItemVega },
         sankey: { label: 'Sankey', icon: 'fa-diagram-project', elem: plotsItemSankey },
-        mermaid: { label: 'Mermaid', icon: 'fa-code-fork', elem: plotsItemMermaid }
+        mermaid: { label: 'Mermaid', icon: 'fa-code-fork', elem: plotsItemMermaid },
+        sanddance: { label: 'Particles', icon: 'fa-braille', elem: plotsItemSanddance }
     };
     let activePlotType = 'vega';
 
@@ -333,7 +463,7 @@ document.addEventListener('DOMContentLoaded', () => {
             activePlotType = plotType;
             if (plotsPrimaryLabel) plotsPrimaryLabel.textContent = plotsConfig[plotType].label;
             if (plotsPrimaryIcon) plotsPrimaryIcon.className = `fa-solid ${plotsConfig[plotType].icon}`;
-            [plotsItemVega, plotsItemSankey, plotsItemMermaid].forEach(item => {
+            [plotsItemVega, plotsItemSankey, plotsItemMermaid, plotsItemSanddance].forEach(item => {
                 if (item) item.classList.toggle('active', item.getAttribute('data-view') === plotType);
             });
         }
@@ -345,6 +475,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // --- View Switcher ---
     function showEmptyState() {
         if (emptyStateContainer) emptyStateContainer.classList.remove('hidden');
+        if (welcomeReturnBtn) welcomeReturnBtn.classList.add('hidden');
+        hideBackToCanvasPill();
         allContainers.forEach(c => c && c.classList.add('hidden'));
 
         allViewButtons.forEach(btn => {
@@ -358,7 +490,9 @@ document.addEventListener('DOMContentLoaded', () => {
             plotsSplitHub.classList.remove('open', 'active-group');
         }
         if (plotsPopoverMenu) {
-            plotsPopoverMenu.classList.remove('show');
+            plotsPopoverMenu.classList.remove('show', 'fixed-popover');
+            plotsPopoverMenu.style.left = '';
+            plotsPopoverMenu.style.top = '';
         }
         if (plotsMenuToggleBtn) {
             plotsMenuToggleBtn.classList.remove('active');
@@ -435,6 +569,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function setActiveView(targetContainer, targetButton) {
         if (emptyStateContainer) emptyStateContainer.classList.add('hidden');
+        if (welcomeReturnBtn) welcomeReturnBtn.classList.add('hidden');
+        if (window.location.pathname === '/welcome') {
+            window.history.pushState({ view: 'workspace' }, '', '/');
+        }
+        if (targetContainer === canvasContainer) {
+            hideBackToCanvasPill();
+        }
         visualContainers.forEach(c => {
             if (c === targetContainer) {
                 c.classList.remove('hidden');
@@ -463,10 +604,43 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     let currentActiveView = 'lineup';
+    let lastWorkspaceView = 'lineup';
+
+    function openWelcomeView({ pushHistory = true } = {}) {
+        if (emptyStateContainer) emptyStateContainer.classList.remove('hidden');
+        visualContainers.forEach(c => c && c.classList.add('hidden'));
+        if (sanddanceMgr.toolbar) sanddanceMgr.toolbar.classList.add('hidden');
+        hideBackToCanvasPill();
+
+        visualViewButtons.forEach(btn => btn && btn.classList.remove('active'));
+        if (plotsSplitHub) plotsSplitHub.classList.remove('active-group');
+        headerSpecToggleBtn?.classList.add('hidden');
+        headerControlsToggleBtn?.classList.add('hidden');
+
+        if (welcomeReturnBtn) {
+            welcomeReturnBtn.classList.toggle('hidden', !(currentData && currentData.length > 0));
+        }
+        if (pushHistory && window.location.pathname !== '/welcome') {
+            window.history.pushState({ view: 'welcome' }, '', '/welcome');
+        }
+    }
+
+    function leaveWelcomeView({ pushHistory = true, targetView = null } = {}) {
+        if (pushHistory && window.location.pathname === '/welcome') {
+            window.history.pushState({ view: 'workspace' }, '', '/');
+        }
+        if (currentData && currentData.length > 0) {
+            if (welcomeReturnBtn) welcomeReturnBtn.classList.add('hidden');
+            activateViewByName(targetView || lastWorkspaceView || 'lineup');
+        } else {
+            showEmptyState();
+        }
+    }
 
     function showLineup() {
         if (!currentData || currentData.length === 0) return;
         currentActiveView = 'lineup';
+        lastWorkspaceView = 'lineup';
         setActiveView(lineupContainer, showLineupBtn);
         if (sanddanceMgr.toolbar) sanddanceMgr.toolbar.classList.add('hidden');
         lineupMgr.update();
@@ -476,6 +650,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function showGraphicWalker() {
         if (!currentData || currentData.length === 0) return;
         currentActiveView = 'graphic-walker';
+        lastWorkspaceView = 'graphic-walker';
         setActiveView(graphicwalkerContainer, showGraphicwalkerBtn);
         if (sanddanceMgr.toolbar) sanddanceMgr.toolbar.classList.add('hidden');
         setTimeout(() => {
@@ -486,7 +661,9 @@ document.addEventListener('DOMContentLoaded', () => {
     function showSanddance() {
         if (!currentData || currentData.length === 0) return;
         currentActiveView = 'sanddance';
-        setActiveView(sanddanceContainer, showSanddanceBtn);
+        lastWorkspaceView = 'sanddance';
+        updatePlotsHubState('sanddance', true);
+        setActiveView(sanddanceContainer, plotsPrimaryBtn);
         if (sanddanceMgr.toolbar) sanddanceMgr.toolbar.classList.remove('hidden');
         requestAnimationFrame(() => {
             sanddanceMgr.render();
@@ -499,6 +676,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function showMermaid() {
         if (!currentData || currentData.length === 0) return;
         currentActiveView = 'mermaid';
+        lastWorkspaceView = 'mermaid';
         updatePlotsHubState('mermaid', true);
         setActiveView(mermaidContainer, plotsPrimaryBtn);
         if (sanddanceMgr.toolbar) sanddanceMgr.toolbar.classList.add('hidden');
@@ -512,6 +690,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function showSankey() {
         if (!currentData || currentData.length === 0) return;
         currentActiveView = 'sankey';
+        lastWorkspaceView = 'sankey';
         updatePlotsHubState('sankey', true);
         setActiveView(sankeyContainer, plotsPrimaryBtn);
         if (sanddanceMgr.toolbar) sanddanceMgr.toolbar.classList.add('hidden');
@@ -523,6 +702,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function showVega() {
         if (!currentData || currentData.length === 0) return;
         currentActiveView = 'vega';
+        lastWorkspaceView = 'vega';
         updatePlotsHubState('vega', true);
         setActiveView(vegaContainer, plotsPrimaryBtn);
         if (sanddanceMgr.toolbar) sanddanceMgr.toolbar.classList.add('hidden');
@@ -565,6 +745,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function showCanvas() {
         if (!currentData || currentData.length === 0) return;
         currentActiveView = 'canvas';
+        lastWorkspaceView = 'canvas';
         setActiveView(canvasContainer, showCanvasBtn);
         if (sanddanceMgr.toolbar) sanddanceMgr.toolbar.classList.add('hidden');
     }
@@ -608,10 +789,30 @@ document.addEventListener('DOMContentLoaded', () => {
         lineupInstance = lineupMgr.getInstance();
     }
 
+    // Brand / Welcome route navigation
+    if (headerBrandBtn) {
+        headerBrandBtn.addEventListener('click', () => {
+            openWelcomeView({ pushHistory: true });
+        });
+    }
+    if (welcomeReturnBtn) {
+        welcomeReturnBtn.addEventListener('click', () => {
+            leaveWelcomeView({ pushHistory: true });
+        });
+    }
+    window.addEventListener('popstate', () => {
+        if (window.location.pathname === '/welcome') {
+            openWelcomeView({ pushHistory: false });
+        } else if (currentData && currentData.length > 0) {
+            leaveWelcomeView({ pushHistory: false });
+        } else {
+            showEmptyState();
+        }
+    });
+
     // View switcher button clicks
     if (showLineupBtn) showLineupBtn.addEventListener('click', () => { if (currentData && currentData.length > 0) showLineup(); });
     if (showGraphicwalkerBtn) showGraphicwalkerBtn.addEventListener('click', () => { if (currentData && currentData.length > 0) showGraphicWalker(); });
-    if (showSanddanceBtn) showSanddanceBtn.addEventListener('click', () => { if (currentData && currentData.length > 0) showSanddance(); });
     if (showCanvasBtn) showCanvasBtn.addEventListener('click', () => { if (currentData && currentData.length > 0) showCanvas(); });
     if (plotsPrimaryBtn) {
         plotsPrimaryBtn.addEventListener('click', () => {
@@ -620,6 +821,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 showSankey();
             } else if (activePlotType === 'mermaid') {
                 showMermaid();
+            } else if (activePlotType === 'sanddance') {
+                showSanddance();
             } else {
                 showVega();
             }
@@ -643,6 +846,13 @@ document.addEventListener('DOMContentLoaded', () => {
         plotsItemMermaid.addEventListener('click', (e) => {
             e.stopPropagation();
             if (currentData && currentData.length > 0) showMermaid();
+            closeAllDropdowns();
+        });
+    }
+    if (plotsItemSanddance) {
+        plotsItemSanddance.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (currentData && currentData.length > 0) showSanddance();
             closeAllDropdowns();
         });
     }
@@ -923,13 +1133,13 @@ document.addEventListener('DOMContentLoaded', () => {
             // Restore active view or default to LineUp
             if (showGraphicwalkerBtn && showGraphicwalkerBtn.classList.contains('active')) {
                 showGraphicWalker();
-            } else if (showSanddanceBtn && showSanddanceBtn.classList.contains('active')) {
-                showSanddance();
             } else if (plotsPrimaryBtn && plotsPrimaryBtn.classList.contains('active')) {
                 if (activePlotType === 'sankey') {
                     showSankey();
                 } else if (activePlotType === 'mermaid') {
                     showMermaid();
+                } else if (activePlotType === 'sanddance') {
+                    showSanddance();
                 } else {
                     showVega();
                 }
@@ -939,6 +1149,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 showLineup();
             }
 
+            canvasMgr.refreshViewLinkBadges?.(getLiveColumns(), validateViewLink);
+            autoExploreCtrl.onDatasetLoaded();
             toggleLoading(false);
         }, 50);
     };
@@ -987,6 +1199,7 @@ document.addEventListener('DOMContentLoaded', () => {
         agentMgr.resetPreview();
 
         if (lineupRoot) lineupRoot.innerHTML = '';
+        autoExploreCtrl.destroy?.();
         showEmptyState();
         toggleLoading(false);
     };
@@ -1134,9 +1347,23 @@ document.addEventListener('DOMContentLoaded', () => {
     const allDropdownMenus = [dataDropdownMenu, plotsPopoverMenu, workspaceDropdownMenu];
     const allDropdownButtons = [dataDropdownBtn, plotsMenuToggleBtn, workspaceDropdownBtn];
 
+    function positionPlotsPopover() {
+        if (!plotsPopoverMenu || !plotsSplitHub) return;
+        const rect = plotsSplitHub.getBoundingClientRect();
+        plotsPopoverMenu.classList.add('fixed-popover');
+        const menuWidth = plotsPopoverMenu.offsetWidth || 300;
+        const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
+        plotsPopoverMenu.style.left = `${Math.round(left)}px`;
+        plotsPopoverMenu.style.top = `${Math.round(rect.bottom + 8)}px`;
+    }
+
     function closePlotsMenu() {
         if (plotsSplitHub) plotsSplitHub.classList.remove('open');
-        if (plotsPopoverMenu) plotsPopoverMenu.classList.remove('show');
+        if (plotsPopoverMenu) {
+            plotsPopoverMenu.classList.remove('show', 'fixed-popover');
+            plotsPopoverMenu.style.left = '';
+            plotsPopoverMenu.style.top = '';
+        }
         if (plotsMenuToggleBtn) {
             plotsMenuToggleBtn.classList.remove('active');
             plotsMenuToggleBtn.setAttribute('aria-expanded', 'false');
@@ -1164,6 +1391,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 menuElem.classList.add('show');
                 triggerBtn.classList.add('active');
                 triggerBtn.setAttribute('aria-expanded', 'true');
+                if (menuElem === plotsPopoverMenu) {
+                    if (plotsSplitHub) plotsSplitHub.classList.add('open');
+                    positionPlotsPopover();
+                }
             }
         });
     }
@@ -1313,6 +1544,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     window.addEventListener('resize', () => {
+        if (plotsPopoverMenu && plotsPopoverMenu.classList.contains('show')) {
+            positionPlotsPopover();
+        }
         if (sanddanceContainer && !sanddanceContainer.classList.contains('hidden')) {
             sanddanceMgr.resize();
         } else if (sankeyContainer && !sankeyContainer.classList.contains('hidden')) {
@@ -1784,6 +2018,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         restoreLineup: restoreLineupWithDump,
                         activateView: activateViewByName
                     });
+                    canvasMgr.refreshViewLinkBadges?.(getLiveColumns(), validateViewLink);
                     closeSessionModal();
                     toggleLoading(false);
                 }, 150);
@@ -1792,6 +2027,84 @@ document.addEventListener('DOMContentLoaded', () => {
                 alert('Failed to restore session: ' + err.message);
                 toggleLoading(false);
             }
+        });
+    }
+
+    // Pin View to Canvas buttons & Back-to-Canvas pill
+    if (pinTableToCanvasBtn) {
+        pinTableToCanvasBtn.addEventListener('click', () => {
+            if (!currentData || currentData.length === 0) return;
+            const dump = typeof lineupMgr.dumpState === 'function'
+                ? lineupMgr.dumpState()
+                : (lineupInstance && typeof lineupInstance.dump === 'function' ? lineupInstance.dump() : null);
+            const liveCols = getLiveColumns();
+            const cardDetail = buildViewLinkSnapshotCard({
+                targetView: 'table',
+                title: currentDatasetName ? `${currentDatasetName} — Table` : 'Table View',
+                description: `Interactive table snapshot (${currentData.length.toLocaleString()} rows, ${liveCols.length} columns).`,
+                chips: liveCols.slice(0, 4),
+                state: dump
+            });
+            if (cardDetail) {
+                cardDetail.source = {
+                    ...(cardDetail.source || {}),
+                    origin: 'user',
+                    datasetName: currentDatasetName || 'Dataset'
+                };
+                canvasMgr.addCard(cardDetail, { silent: true });
+                showWorkspaceToast('Table view pinned to Canvas', {
+                    label: 'View on Canvas',
+                    onClick: () => showCanvas()
+                });
+            }
+        });
+    }
+
+    if (pinExplorerToCanvasBtn) {
+        pinExplorerToCanvasBtn.addEventListener('click', () => {
+            if (!currentData || currentData.length === 0) return;
+            const state = graphicWalkerMgr.exportState();
+            const liveCols = getLiveColumns();
+            const cardDetail = buildViewLinkSnapshotCard({
+                targetView: 'explorer',
+                title: currentDatasetName ? `${currentDatasetName} — Explorer` : 'Explorer View',
+                description: `Visual Explorer snapshot (${currentData.length.toLocaleString()} rows).`,
+                chips: liveCols.slice(0, 4),
+                state
+            });
+            if (cardDetail) {
+                cardDetail.source = {
+                    ...(cardDetail.source || {}),
+                    origin: 'user',
+                    datasetName: currentDatasetName || 'Dataset'
+                };
+                canvasMgr.addCard(cardDetail, { silent: true });
+                showWorkspaceToast('Explorer view pinned to Canvas', {
+                    label: 'View on Canvas',
+                    onClick: () => showCanvas()
+                });
+            }
+        });
+    }
+
+    if (backToCanvasBtn) {
+        backToCanvasBtn.addEventListener('click', () => {
+            hideBackToCanvasPill();
+            showCanvas();
+        });
+    }
+
+    if (backToCanvasDismissBtn) {
+        backToCanvasDismissBtn.addEventListener('click', () => {
+            hideBackToCanvasPill();
+        });
+    }
+
+    if (lineupRoot) {
+        ['click', 'change', 'keydown'].forEach(evt => {
+            lineupRoot.addEventListener(evt, () => {
+                autoExploreCtrl.markTableInteraction();
+            }, { passive: true });
         });
     }
 

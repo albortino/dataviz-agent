@@ -47,41 +47,43 @@
     <header id="header-bar">
         <!-- Left: Brand & Data Source (Step 1: Input) -->
         <div id="header-left">
-            <div id="header-brand">
-                <h1 class="brand-title">Dataviz-Agent</h1>
-                <p class="brand-subtitle">Visual Analytics Suite</p>
-            </div>
+            <button type="button" id="header-brand" class="header-brand-btn" aria-label="Open welcome overview"
+                title="Overview &amp; Welcome">
+                <i class="fa-solid fa-chart-area brand-logo-icon" aria-hidden="true"></i>
+                <span class="brand-title">Dataviz-Agent</span>
+            </button>
 
             <div class="header-v-divider"></div>
 
             <!-- Step 1: Data Dropdown Hub -->
             <div class="dropdown-wrapper">
                 <button id="data-dropdown-btn" class="button icon-button dropdown-trigger-btn header-data-btn"
-                    aria-expanded="false" title="Load, change, or reset dataset (Step 1)">
-                    <i class="fa-solid fa-database"></i>
+                    aria-expanded="false" aria-haspopup="menu" aria-controls="data-dropdown-menu"
+                    title="Load, change, or reset dataset (Step 1)">
+                    <i class="fa-solid fa-database" aria-hidden="true"></i>
                     <span>Data</span>
-                    <i class="fa-solid fa-chevron-down caret"></i>
+                    <i class="fa-solid fa-chevron-down caret" aria-hidden="true"></i>
                 </button>
-                <div id="data-dropdown-menu" class="dropdown-menu">
+                <div id="data-dropdown-menu" class="dropdown-menu" role="menu">
                     <div class="dropdown-header-block">
                         <div class="dropdown-header-title">Active Dataset</div>
                         <div class="dataset-status-badge">
-                            <i class="fa-solid fa-file-csv"></i>
+                            <i class="fa-solid fa-file-csv" aria-hidden="true"></i>
                             <span id="data-active-dataset-text">No dataset loaded</span>
                         </div>
                     </div>
-                    <button id="set-data-btn" class="dropdown-item" title="Upload CSV or paste data">
+                    <button id="set-data-btn" class="dropdown-item" role="menuitem" title="Upload CSV or paste data">
                         <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-cloud-arrow-up"></i></div>
+                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i></div>
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">Load / Change Data</span>
                                 <span class="dropdown-item-sub">Upload CSV file or paste raw data</span>
                             </div>
                         </div>
                     </button>
-                    <button id="dummy-data-btn" class="dropdown-item" title="Load sample dataset">
+                    <button id="dummy-data-btn" class="dropdown-item" role="menuitem" title="Load sample dataset">
                         <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i></div>
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">Try Demo Data</span>
                                 <span class="dropdown-item-sub">Load sample dataset to explore</span>
@@ -89,9 +91,9 @@
                         </div>
                     </button>
                     <div class="dropdown-divider"></div>
-                    <button id="reset-btn" class="dropdown-item danger" disabled title="Reset Dataset">
+                    <button id="reset-btn" class="dropdown-item danger" role="menuitem" disabled title="Reset Dataset">
                         <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-arrow-rotate-left"></i></div>
+                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-arrow-rotate-left" aria-hidden="true"></i></div>
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">Reset Dataset</span>
                                 <span class="dropdown-item-sub">Clear data &amp; return to welcome</span>
@@ -109,67 +111,74 @@
             <nav id="view-controls" aria-label="Visual Workspace Modes">
                 <button id="show-lineup-btn" class="button icon-button" disabled
                     title="Table with live sorting, filtering, and rankings (LineUp)">
-                    <i class="fa-solid fa-table-cells"></i><span>Table</span>
+                    <i class="fa-solid fa-table-cells" aria-hidden="true"></i><span>Table</span>
                 </button>
                 <button id="show-graphicwalker-btn" class="button icon-button" disabled
                     title="Drag-and-drop visual analysis and exploration (Graphic-Walker)">
-                    <i class="fa-solid fa-chart-line"></i><span>Explorer</span>
+                    <i class="fa-solid fa-chart-line" aria-hidden="true"></i><span>Explorer</span>
                 </button>
-                <button id="show-sanddance-btn" class="button icon-button" disabled
-                    title="3D particle density and multidimensional scatter (SandDance)">
-                    <i class="fa-solid fa-cubes-stacked"></i><span>Particles</span>
-                </button>
-                <div class="nav-separator-dot"></div>
+                <div class="nav-separator-dot" aria-hidden="true"></div>
                 <div id="plots-split-hub" class="dropdown-wrapper">
                     <button id="plots-primary-btn" class="button icon-button split-hub-main" disabled
-                        title="Custom declarative charts and diagrams">
-                        <i id="plots-primary-icon" class="fa-solid fa-chart-simple"></i>
+                        title="Custom declarative charts, diagrams, and 3D particles">
+                        <i id="plots-primary-icon" class="fa-solid fa-chart-simple" aria-hidden="true"></i>
                         <span id="plots-primary-label">Charts</span>
                     </button>
                     <!-- Button is intentionally not disabled as it would completely disable the button for any event (see main.js)  -->
-                    <button id="plots-menu-toggle-btn" class="button icon-button split-hub-toggle" aria-expanded="false"
-                        title="Switch chart engine (Vega-Lite, Sankey, Mermaid)">
-                        <i class="fa-solid fa-chevron-down caret"></i>
+                    <button id="plots-menu-toggle-btn" class="button icon-button split-hub-toggle"
+                        aria-expanded="false" aria-haspopup="menu" aria-controls="plots-popover-menu"
+                        aria-label="Switch chart engine"
+                        title="Switch chart engine (Vega-Lite, Sankey, Mermaid, Particles)">
+                        <i class="fa-solid fa-chevron-down caret" aria-hidden="true"></i>
                     </button>
-                    <div id="plots-popover-menu" class="dropdown-menu">
+                    <div id="plots-popover-menu" class="dropdown-menu" role="menu">
                         <div class="dropdown-header-block">
                             <div class="dropdown-header-title">Visualization Libraries</div>
                             <div class="dropdown-header-desc">Switch chart engine for the Charts view</div>
                         </div>
 
-                        <button type="button" id="plots-item-vega" class="dropdown-item active" data-view="vega">
+                        <button type="button" id="plots-item-vega" class="dropdown-item active" data-view="vega" role="menuitem">
                             <div class="dropdown-item-content">
-                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-chart-simple"></i></div>
+                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-chart-simple" aria-hidden="true"></i></div>
                                 <div class="dropdown-item-text-group">
                                     <span class="dropdown-item-label">Vega-Lite Charts</span>
                                     <span class="dropdown-item-sub">Sophisticated charting library</span>
                                 </div>
                             </div>
                         </button>
-                        <button type="button" id="plots-item-sankey" class="dropdown-item" data-view="sankey">
+                        <button type="button" id="plots-item-sankey" class="dropdown-item" data-view="sankey" role="menuitem">
                             <div class="dropdown-item-content">
-                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-diagram-project"></i></div>
+                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-diagram-project" aria-hidden="true"></i></div>
                                 <div class="dropdown-item-text-group">
                                     <span class="dropdown-item-label">Sankey Diagram</span>
                                     <span class="dropdown-item-sub">Flow &amp; pathway routing</span>
                                 </div>
                             </div>
                         </button>
-                        <button type="button" id="plots-item-mermaid" class="dropdown-item" data-view="mermaid">
+                        <button type="button" id="plots-item-mermaid" class="dropdown-item" data-view="mermaid" role="menuitem">
                             <div class="dropdown-item-content">
-                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-code-fork"></i></div>
+                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-code-fork" aria-hidden="true"></i></div>
                                 <div class="dropdown-item-text-group">
                                     <span class="dropdown-item-label">Mermaid</span>
                                     <span class="dropdown-item-sub">Effective charts for Markdown</span>
                                 </div>
                             </div>
                         </button>
+                        <button type="button" id="plots-item-sanddance" class="dropdown-item" data-view="sanddance" role="menuitem">
+                            <div class="dropdown-item-content">
+                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-braille" aria-hidden="true"></i></div>
+                                <div class="dropdown-item-text-group">
+                                    <span class="dropdown-item-label">Particles</span>
+                                    <span class="dropdown-item-sub">3D unit scatter &amp; density (SandDance)</span>
+                                </div>
+                            </div>
+                        </button>
                     </div>
                 </div>
-                <div class="nav-separator-dot"></div>
+                <div class="nav-separator-dot" aria-hidden="true"></div>
                 <button id="show-canvas-btn" class="button icon-button" disabled
                     title="Storytelling board with pinned findings, charts, and notes (Canvas)">
-                    <i class="fa-solid fa-shapes"></i><span>Canvas</span>
+                    <i class="fa-solid fa-shapes" aria-hidden="true"></i><span>Canvas</span>
                 </button>
             </nav>
         </div>
@@ -179,43 +188,45 @@
             <div id="sidebars-controls-pill" class="sidebars-controls-pill" aria-label="Sidebar Controls">
                 <button id="header-spec-toggle-btn" class="icon-button copilot-header-btn hidden"
                     title="Toggle Syntax / Code (⌘B)">
-                    <i class="fa-solid fa-code"></i><span>Syntax</span>
+                    <i class="fa-solid fa-code" aria-hidden="true"></i><span>Syntax</span>
                 </button>
                 <button id="header-controls-toggle-btn" class="icon-button copilot-header-btn hidden"
                     title="Toggle Controls (⌘I)">
-                    <i class="fa-solid fa-sliders"></i><span id="header-controls-label">Controls</span>
+                    <i class="fa-solid fa-sliders" aria-hidden="true"></i><span id="header-controls-label">Controls</span>
                 </button>
 
                 <button id="show-agent-btn" class="icon-button copilot-header-btn" disabled
                     title="Toggle AI Agent assistant sidebar">
-                    <i class="fa-solid fa-robot"></i><span>Agent</span>
+                    <i class="fa-solid fa-robot" aria-hidden="true"></i><span>Agent</span>
                 </button>
             </div>
             <!-- Unified Workspace Menu Hub -->
             <div class="dropdown-wrapper">
                 <button id="workspace-dropdown-btn" class="button icon-button dropdown-trigger-btn"
-                    aria-expanded="false" title="Workspace management, sessions, settings &amp; docs">
-                    <i class="fa-solid fa-sliders"></i>
+                    aria-expanded="false" aria-haspopup="menu" aria-controls="workspace-dropdown-menu"
+                    aria-label="Workspace management, sessions, settings, and documentation"
+                    title="Workspace management, sessions, settings &amp; docs">
+                    <i class="fa-solid fa-sliders" aria-hidden="true"></i>
                     <!--span>Workspace</span-->
                     <!--i class="fa-solid fa-chevron-down caret"></i-->
                 </button>
-                <div id="workspace-dropdown-menu" class="dropdown-menu">
+                <div id="workspace-dropdown-menu" class="dropdown-menu" role="menu">
                     <div class="dropdown-header-block">
                         <div class="dropdown-header-title">Workspace &amp; Sessions</div>
                         <div class="dropdown-header-desc">Manage project state and configuration</div>
                     </div>
-                    <button id="export-session-btn" class="dropdown-item" title="Export Session (JSON)">
+                    <button id="export-session-btn" class="dropdown-item" role="menuitem" title="Export Session (JSON)">
                         <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-file-export"></i></div>
+                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-file-export" aria-hidden="true"></i></div>
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">Export Session (.json)</span>
                                 <span class="dropdown-item-sub">Download data, charts &amp; state</span>
                             </div>
                         </div>
                     </button>
-                    <button id="load-session-btn" class="dropdown-item" title="Load Session">
+                    <button id="load-session-btn" class="dropdown-item" role="menuitem" title="Load Session">
                         <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-folder-open"></i></div>
+                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-folder-open" aria-hidden="true"></i></div>
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">Load Session File</span>
                                 <span class="dropdown-item-sub">Restore a saved workspace</span>
@@ -223,18 +234,18 @@
                         </div>
                     </button>
                     <div class="dropdown-divider"></div>
-                    <button id="workspace-menu-model-btn" class="dropdown-item" title="AI Model Configuration">
+                    <button id="workspace-menu-model-btn" class="dropdown-item" role="menuitem" title="AI Model Configuration">
                         <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-brain"></i></div>
+                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-brain" aria-hidden="true"></i></div>
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">AI Model Settings</span>
                                 <span class="dropdown-item-sub">Configure provider, endpoint &amp; keys</span>
                             </div>
                         </div>
                     </button>
-                    <button id="workspace-menu-skills-btn" class="dropdown-item" title="Agent Skills">
+                    <button id="workspace-menu-skills-btn" class="dropdown-item" role="menuitem" title="Agent Skills">
                         <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-layer-group"></i></div>
+                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-layer-group" aria-hidden="true"></i></div>
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">Agent Skills</span>
                                 <span class="dropdown-item-sub">Manage active data audit &amp; viz abilities</span>
@@ -242,9 +253,9 @@
                         </div>
                     </button>
                     <div class="dropdown-divider"></div>
-                    <button id="workspace-menu-docs-btn" class="dropdown-item" title="Documentation &amp; Help">
+                    <button id="workspace-menu-docs-btn" class="dropdown-item" role="menuitem" title="Documentation &amp; Help">
                         <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-book-open"></i></div>
+                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-book-open" aria-hidden="true"></i></div>
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">Documentation</span>
                                 <span class="dropdown-item-sub">Guides, workflows &amp; chart types</span>
@@ -257,46 +268,49 @@
     </header>
     <main id="main-content">
         <div id="visual-stage" class="visual-stage">
-            <!-- Overall Welcome / Empty State (shown when nothing is loaded) -->
+            <!-- Overall Welcome / Empty State (shown at /welcome or when nothing is loaded) -->
             <div id="empty-state-container" class="vis-container">
                 <div class="initial-message">
                     <h2>Your data.<br><em>Interactively analyzed.</em></h2>
-                    <p>Upload a CSV, paste from clipboard, or load demo data - then explore, chart, and analyze with
-                        interactive tools or the AI agent.</p>
+                    <p>Upload a CSV, paste from clipboard, or load demo data to explore, chart, and analyze directly in your browser.</p>
 
                     <div class="empty-state-actions">
                         <button id="empty-set-data-btn" class="button icon-button primary"
                             title="Upload or Paste Dataset">
-                            <i class="fa-solid fa-cloud-arrow-up"></i><span>Load Data</span>
+                            <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i><span>Load Data</span>
                         </button>
                         <button id="empty-demo-btn" class="button icon-button" title="Load sample dataset">
-                            <i class="fa-solid fa-wand-magic-sparkles"></i><span>Try Demo</span>
+                            <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span>Try Demo</span>
                         </button>
                         <button id="empty-load-session-btn" class="button icon-button" title="Load saved session">
-                            <i class="fa-solid fa-folder-open"></i><span>Load Session</span>
+                            <i class="fa-solid fa-folder-open" aria-hidden="true"></i><span>Load Session</span>
+                        </button>
+                        <button type="button" id="welcome-return-btn" class="button icon-button hidden"
+                            title="Return to active workspace">
+                            <i class="fa-solid fa-arrow-left" aria-hidden="true"></i><span>Return to Workspace</span>
                         </button>
                     </div>
 
                     <div class="empty-state-features">
                         <div class="empty-feature-item">
-                            <span class="empty-feature-icon"><i class="fa-solid fa-arrow-down-wide-short"></i></span>
+                            <span class="empty-feature-icon"><i class="fa-solid fa-table-cells" aria-hidden="true"></i></span>
                             <span class="empty-feature-label">Table</span>
-                            <span class="empty-feature-desc">Sort, rank & filter to understand the data</span>
+                            <span class="empty-feature-desc">Sort, rank, and filter records with live distributions.</span>
                         </div>
                         <div class="empty-feature-item">
-                            <span class="empty-feature-icon"><i class="fa-solid fa-chart-column"></i></span>
+                            <span class="empty-feature-icon"><i class="fa-solid fa-chart-line" aria-hidden="true"></i></span>
                             <span class="empty-feature-label">Explorer</span>
-                            <span class="empty-feature-desc">Drag fields to chart and explore without code</span>
+                            <span class="empty-feature-desc">Drag fields onto shelves for ad-hoc visual analysis.</span>
                         </div>
                         <div class="empty-feature-item">
-                            <span class="empty-feature-icon"><i class="fa-solid fa-diagram-project"></i></span>
+                            <span class="empty-feature-icon"><i class="fa-solid fa-chart-simple" aria-hidden="true"></i></span>
                             <span class="empty-feature-label">Charts</span>
-                            <span class="empty-feature-desc">Customise and combine charts to tell your story</span>
+                            <span class="empty-feature-desc">Build Vega-Lite, Sankey, Mermaid, and 3D Particle views.</span>
                         </div>
                         <div class="empty-feature-item">
-                            <span class="empty-feature-icon"><i class="fa-solid fa-terminal"></i></span>
-                            <span class="empty-feature-label">AI Agent</span>
-                            <span class="empty-feature-desc">Collaborate on code, charts and insights</span>
+                            <span class="empty-feature-icon"><i class="fa-solid fa-shapes" aria-hidden="true"></i></span>
+                            <span class="empty-feature-label">Canvas</span>
+                            <span class="empty-feature-desc">Pin charts, deep-linked views, and notes to tell the story.</span>
                         </div>
                     </div>
                 </div>
@@ -307,28 +321,29 @@
                 <div class="tab-intro-banner">
                     <div class="tab-intro-primary-row">
                         <button class="button icon-button tab-intro-toggle-btn" type="button" aria-expanded="false"
+                            aria-label="Expand Table insights and recommendations"
                             title="Expand to view insights and recommendations">
-                            <i class="fa-solid fa-lightbulb"></i>
+                            <i class="fa-solid fa-lightbulb" aria-hidden="true"></i>
                             <!--i class="fa-solid fa-chevron-down toggle-chevron"></i-->
                         </button>
                         <p class="tab-intro-desc">LineUp: Interactive tabular data exploration engine with live sorting,
                             ranking, filtering, and ad-hoc column combination modeling.</p>
                         <a href="https://github.com/lineupjs/lineupjs" target="_blank" rel="noopener noreferrer"
                             class="button icon-button tab-intro-link" title="Open official LineUp repository">
-                            <i class="fa-brands fa-github"></i><span>Repo</span>
+                            <i class="fa-brands fa-github" aria-hidden="true"></i><span>Repo</span>
                         </a>
                     </div>
                     <div class="tab-intro-drawer">
                         <div class="tab-intro-drawer-inner">
                             <div class="tab-intro-criteria">
                                 <div class="tab-intro-pill pill-use">
-                                    <i class="fa-solid fa-circle-check"></i>
+                                    <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
                                     <span class="pill-label">When to use</span>
                                     <span class="pill-text">Multi-attribute rankings, sorting/filtering records,
                                         cross-column comparisons.</span>
                                 </div>
                                 <div class="tab-intro-pill pill-avoid">
-                                    <i class="fa-solid fa-circle-xmark"></i>
+                                    <i class="fa-solid fa-circle-xmark" aria-hidden="true"></i>
                                     <span class="pill-label">When not to</span>
                                     <span class="pill-text">Complex multidimensional distributions or relational
                                         hierarchy
@@ -338,6 +353,19 @@
                         </div>
                     </div>
                 </div>
+                <div class="view-toolbar" id="lineup-toolbar">
+                    <span class="view-toolbar-label">
+                        <i class="fa-solid fa-table-cells" aria-hidden="true"></i>
+                        <span>Interactive Table</span>
+                    </span>
+                    <div class="view-toolbar-actions">
+                        <button type="button" id="pin-table-to-canvas-btn" class="button icon-button utility-btn"
+                            title="Pin current table sort &amp; filter snapshot to Canvas">
+                            <i class="fa-solid fa-thumbtack" aria-hidden="true"></i><span>Pin View to Canvas</span>
+                        </button>
+                    </div>
+                </div>
+                <div id="auto-explore-strip" class="auto-explore-strip hidden"></div>
                 <div id="lineup-root"></div>
             </div>
 
@@ -346,34 +374,47 @@
                 <div class="tab-intro-banner">
                     <div class="tab-intro-primary-row">
                         <button class="button icon-button tab-intro-toggle-btn" type="button" aria-expanded="false"
+                            aria-label="Expand Explorer insights and recommendations"
                             title="Expand to view insights and recommendations">
-                            <i class="fa-solid fa-lightbulb"></i>
-                            <i class="fa-solid fa-chevron-down toggle-chevron"></i>
+                            <i class="fa-solid fa-lightbulb" aria-hidden="true"></i>
+                            <i class="fa-solid fa-chevron-down toggle-chevron" aria-hidden="true"></i>
                         </button>
                         <p class="tab-intro-desc">Graphic Walker: Visual data exploration engine with
                             drag-and-drop functionality for multi-dimensional filters and aggregations.</p>
                         <a href="https://github.com/Kanaries/graphic-walker" target="_blank" rel="noopener noreferrer"
                             class="button icon-button tab-intro-link" title="Open official Graphic-Walker repository">
-                            <i class="fa-brands fa-github"></i><span>Repo</span>
+                            <i class="fa-brands fa-github" aria-hidden="true"></i><span>Repo</span>
                         </a>
                     </div>
                     <div class="tab-intro-drawer">
                         <div class="tab-intro-drawer-inner">
                             <div class="tab-intro-criteria">
                                 <div class="tab-intro-pill pill-use">
-                                    <i class="fa-solid fa-circle-check"></i>
+                                    <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
                                     <span class="pill-label">When to use</span>
                                     <span class="pill-text">Visual data discovery, ad-hoc chart pivoting, metric
                                         aggregations, and drag-and-drop analysis.</span>
                                 </div>
                                 <div class="tab-intro-pill pill-avoid">
-                                    <i class="fa-solid fa-circle-xmark"></i>
+                                    <i class="fa-solid fa-circle-xmark" aria-hidden="true"></i>
                                     <span class="pill-label">When not to</span>
                                     <span class="pill-text">Structured process topologies or sequence flows (use Mermaid
                                         Studio instead).</span>
                                 </div>
                             </div>
                         </div>
+                    </div>
+                </div>
+                <div class="view-toolbar" id="graphic-walker-toolbar">
+                    <span class="view-toolbar-label">
+                        <i class="fa-solid fa-chart-line" aria-hidden="true"></i>
+                        <span>Visual Explorer</span>
+                    </span>
+                    <div class="view-toolbar-actions">
+                        <button type="button" id="pin-explorer-to-canvas-btn" class="button icon-button utility-btn"
+                            title="Pin current Explorer configuration to Canvas">
+                            <i class="fa-solid fa-thumbtack" aria-hidden="true"></i><span>Pin View to Canvas</span>
+                        </button>
                     </div>
                 </div>
                 <div id="graphic-walker-wrapper" class="graphic-walker-wrapper">
@@ -1261,6 +1302,18 @@
                     <button id="canvas-zoom-in-btn" class="icon-button copilot-header-btn" title="Zoom In"><i class="fa-solid fa-plus"></i></button>
                 </div>
                 <div id="canvas-world"></div>
+            </div>
+
+            <div id="auto-explore-status-pill" class="auto-explore-status-pill hidden" role="status" aria-live="polite"></div>
+            <div id="back-to-canvas-pill" class="back-to-canvas-pill hidden" role="region" aria-label="Canvas return navigation">
+                <button type="button" id="back-to-canvas-btn" class="back-to-canvas-action">
+                    <i class="fa-solid fa-shapes" aria-hidden="true"></i>
+                    <span>Back to Canvas</span>
+                </button>
+                <button type="button" id="back-to-canvas-dismiss-btn" class="back-to-canvas-dismiss"
+                    aria-label="Dismiss Back to Canvas pill" title="Dismiss">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
             </div>
         </div>
 

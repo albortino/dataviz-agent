@@ -341,6 +341,11 @@ def root():
     from fastapi.responses import FileResponse
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
+@app.get("/welcome")
+def welcome():
+    from fastapi.responses import FileResponse
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon():
     from fastapi.responses import FileResponse
