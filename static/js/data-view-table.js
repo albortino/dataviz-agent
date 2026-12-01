@@ -10,8 +10,10 @@ import { fetchAiDiagram, withButtonSpinner } from './studio-utils.js';
 
 export class DataViewManager {
     constructor(options = {}) {
+        this.workbenchState = options.workbenchState || null;
         this.onCountColumnRefs = typeof options.onCountColumnRefs === 'function' ? options.onCountColumnRefs : null;
         this.onColumnsRenamed = typeof options.onColumnsRenamed === 'function' ? options.onColumnsRenamed : null;
+        this.onAuthError = typeof options.onAuthError === 'function' ? options.onAuthError : null;
         this.modal = null;
         this.tabulatorTable = null;
         this.openBtn = null;
@@ -620,6 +622,9 @@ Rules:
         } catch (err) {
             console.error('AI column generation failed:', err);
             this.showFormulaMsg(`AI generation failed: ${err.message}`, 'error');
+            if (err?.code === 'LLM_AUTH_ERROR') {
+                this.onAuthError?.(err);
+            }
         }
     }
 
@@ -698,39 +703,23 @@ Rules:
         if (!duckdbEngine || !duckdbEngine.isReady()) return;
 
         try {
-            // Atomically overwrite base table with staging table
-            await duckdbEngine.query(
-                `CREATE OR REPLACE TABLE ${duckdbEngine.tableName} AS SELECT * FROM ${this.stagingTable};`
-            );
-            await duckdbEngine.query(`DROP TABLE IF EXISTS ${this.stagingTable};`);
-
-            // Fetch updated data and notify datasetStore
-            const table = await duckdbEngine.query(`SELECT * FROM ${duckdbEngine.tableName};`);
-            const updatedRecords = tableToObjects(table);
-
             const renames = this.stagedSteps
                 .filter(s => s?.type === 'rename' && s.oldName && s.newName)
                 .map(s => ({ oldName: s.oldName, newName: s.newName }));
-            if (renames.length > 0 && this.onColumnsRenamed) {
-                this.onColumnsRenamed(renames);
-            }
 
-            if (window.datasetStore) {
-                window.currentData = updatedRecords;
-                window.globalData = updatedRecords;
-
-                const schema = await duckdbEngine.getSchema();
-                const newColumns = schema.map(c => c.name);
-                const totalRows = updatedRecords.length;
-
-                window.dispatchEvent(new CustomEvent('dataset:schema-updated', {
-                    detail: {
-                        mutationType: 'batch-transform',
-                        stagedCount: this.stagedSteps.length,
-                        newColumns,
-                        totalRows
-                    }
-                }));
+            if (this.workbenchState && typeof this.workbenchState.commitStagingTable === 'function') {
+                await this.workbenchState.commitStagingTable(this.stagingTable, {
+                    stagedSteps: this.stagedSteps,
+                    renames
+                });
+            } else {
+                await duckdbEngine.query(
+                    `CREATE OR REPLACE TABLE ${duckdbEngine.tableName} AS SELECT * FROM ${this.stagingTable};`
+                );
+                await duckdbEngine.query(`DROP TABLE IF EXISTS ${this.stagingTable};`);
+                if (renames.length > 0 && this.onColumnsRenamed) {
+                    this.onColumnsRenamed(renames);
+                }
             }
 
             this.stagedSteps = [];

@@ -4,8 +4,8 @@
  * Supports particle unrolling/disaggregation, axis/color mapping, and PNG export.
  */
 
-import { detectType } from './data-transform.js';
-import { bindCollapsibleSidebar, getInitialViewColumns } from './studio-utils.js';
+import { detectType, getInitialViewColumns } from './data-transform.js';
+import { bindSidebarToggle, isInternalColumn } from './studio-utils.js';
 
 export class SandDanceManager {
     constructor(options = {}) {
@@ -36,7 +36,6 @@ export class SandDanceManager {
         this.chartHint = document.getElementById('sanddance-chart-hint');
         this.exportBtn = document.getElementById('sanddance-export-btn');
         this.collapseBtn = document.getElementById('sanddance-controls-collapse-btn');
-        this.expandBtn = document.getElementById('sanddance-controls-expand-btn');
         this.canvasWrapper = document.getElementById('sanddance-canvas-wrapper');
         this.panelContainer = document.getElementById('sanddance-panel-container');
         this.panelGroup = document.getElementById('sanddance-panel-group');
@@ -58,10 +57,9 @@ export class SandDanceManager {
         this.setupResizeObserver();
         this.updateLabelsForChartType();
         this.updateTotalStyleVisibility();
-        this.toolbarToggle = bindCollapsibleSidebar({
+        this.toolbarToggle = bindSidebarToggle({
             sidebar: this.toolbar,
             collapseBtn: this.collapseBtn,
-            expandBtn: this.expandBtn,
             storageKey: 'sanddance_toolbar_collapsed',
             onToggle: () => setTimeout(() => this.scheduleResize(), 300)
         });
@@ -489,7 +487,7 @@ export class SandDanceManager {
             return false;
         };
 
-        const cols = Object.keys(currentData[0]);
+        const cols = Object.keys(currentData[0]).filter(c => !isInternalColumn(c));
         const numericCols = cols.filter(c => isColNumeric(c));
         const categoricalCols = cols.filter(c => !isColNumeric(c));
 
@@ -597,7 +595,7 @@ export class SandDanceManager {
     updateOptions() {
         const currentData = this.getData();
         if (!currentData || currentData.length === 0) return;
-        const columns = Object.keys(currentData[0]);
+        const columns = Object.keys(currentData[0]).filter(c => !isInternalColumn(c));
         const initialCols = getInitialViewColumns(currentData);
 
         if (this.noIdInfo) {

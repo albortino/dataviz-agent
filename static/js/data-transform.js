@@ -4,6 +4,7 @@
  */
 
 import { duckdbEngine, tableToObjects } from './duckdb-engine.js';
+import { isInternalColumn } from './studio-utils.js';
 
 export const detectType = (value) => {
     if (value === null || value === undefined) return 'String';
@@ -128,8 +129,6 @@ export const processFullCSV = async (file, config, onLoadingChange) => {
             delimiter: config.delimiter,
             decimalSeparator: config.decimalSeparator
         });
-        window.duckdbEngine = duckdbEngine;
-        window._duckdbLoadedFromCSV = true;
 
         const selectedCols = config.selectedColumns || (config.types ? Object.keys(config.types) : null);
         const safeSelect = (selectedCols && selectedCols.length > 0)
@@ -138,7 +137,7 @@ export const processFullCSV = async (file, config, onLoadingChange) => {
 
         const table = await duckdbEngine.query(`SELECT ${safeSelect} FROM dataset;`);
         const processedData = tableToObjects(table);
-        return processedData;
+        return { rows: processedData, alreadyInDuckDB: true };
     } catch (err) {
         console.warn('[DuckDB] Failed to load into DuckDB-Wasm, falling back to PapaParse:', err);
     }
@@ -169,127 +168,11 @@ export const processFullCSV = async (file, config, onLoadingChange) => {
                     processedData[i] = newRow;
                 }
                 results.data = null;
-                resolve(processedData);
+                resolve({ rows: processedData, alreadyInDuckDB: false });
             },
             error: (error) => reject(error),
         });
     });
-};
-
-/**
- * Client-Side Instant Data Analysis Tools
- * Fast-path responses without waiting for backend LLM.
- */
-export const ClientDataTools = {
-    getSchema(data) {
-        if (!data || data.length === 0) return { columns: [], shape: [0, 0], sample: [] };
-        const cols = Object.keys(data[0]);
-        const dtypes = {};
-        cols.forEach(c => {
-            const sampleVal = data.find(r => r[c] !== null && r[c] !== undefined)?.[c];
-            dtypes[c] = detectType(sampleVal);
-        });
-        return {
-            columns: cols,
-            shape: [data.length, cols.length],
-            dtypes: dtypes,
-            sample: data.slice(0, 3)
-        };
-    },
-    listColumns(data) {
-        if (!data || data.length === 0) return "No columns found";
-        return `Columns: ${Object.keys(data[0]).join(', ')}`;
-    },
-    getInfo(data) {
-        if (!data || data.length === 0) return "Empty dataset";
-        const s = this.getSchema(data);
-        return `Shape: ${s.shape[0]} rows × ${s.shape[1]} columns\nColumns: ${s.columns.join(', ')}\nData Types: ${JSON.stringify(s.dtypes)}`;
-    },
-    calculateMean(data, column) {
-        if (!data || data.length === 0) return "No data";
-        const nums = data.map(r => parseFloat(r[column])).filter(n => !isNaN(n));
-        if (nums.length === 0) return `Column '${column}' contains no numeric values.`;
-        const sum = nums.reduce((a, b) => a + b, 0);
-        return `Mean of '${column}': ${(sum / nums.length).toFixed(4)}`;
-    },
-    calculateSum(data, column) {
-        if (!data || data.length === 0) return "No data";
-        const nums = data.map(r => parseFloat(r[column])).filter(n => !isNaN(n));
-        if (nums.length === 0) return `Column '${column}' contains no numeric values.`;
-        const sum = nums.reduce((a, b) => a + b, 0);
-        return `Sum of '${column}': ${sum.toFixed(4)}`;
-    },
-    getUniqueValues(data, column) {
-        if (!data || data.length === 0) return "No data";
-        const set = new Set();
-        data.forEach(r => { if (r[column] !== undefined && r[column] !== null) set.add(String(r[column])); });
-        const list = Array.from(set).slice(0, 20);
-        return `Unique values in '${column}' (${set.size} total): ${JSON.stringify(list)}`;
-    },
-    getStatistics(data, column) {
-        if (!data || data.length === 0) return "No data";
-        const nums = data.map(r => parseFloat(r[column])).filter(n => !isNaN(n)).sort((a, b) => a - b);
-        if (nums.length === 0) {
-            const counts = {};
-            data.forEach(r => {
-                const k = String(r[column] ?? '');
-                counts[k] = (counts[k] || 0) + 1;
-            });
-            return `Categorical stats for '${column}': Count: ${data.length}, Unique: ${Object.keys(counts).length}`;
-        }
-        const count = nums.length;
-        const sum = nums.reduce((a, b) => a + b, 0);
-        const mean = sum / count;
-        const min = nums[0];
-        const max = nums[count - 1];
-        const median = count % 2 === 0 ? (nums[count / 2 - 1] + nums[count / 2]) / 2 : nums[Math.floor(count / 2)];
-        const variance = nums.reduce((acc, val) => acc + Math.pow(val - mean, 2), 0) / count;
-        const std = Math.sqrt(variance);
-        return `Statistics for '${column}':\nCount: ${count}\nMean: ${mean.toFixed(4)}\nStd: ${std.toFixed(4)}\nMin: ${min}\nMedian: ${median}\nMax: ${max}`;
-    },
-    calculateCorrelation(data, colA, colB) {
-        if (!data || data.length === 0) return "No data";
-        const pairs = [];
-        data.forEach(r => {
-            const a = parseFloat(r[colA]);
-            const b = parseFloat(r[colB]);
-            if (!isNaN(a) && !isNaN(b)) pairs.push([a, b]);
-        });
-        if (pairs.length < 2) return `Insufficient numeric pairs between '${colA}' and '${colB}'.`;
-        const n = pairs.length;
-        const meanA = pairs.reduce((s, p) => s + p[0], 0) / n;
-        const meanB = pairs.reduce((s, p) => s + p[1], 0) / n;
-        let num = 0, denA = 0, denB = 0;
-        pairs.forEach(([a, b]) => {
-            const diffA = a - meanA;
-            const diffB = b - meanB;
-            num += diffA * diffB;
-            denA += diffA * diffA;
-            denB += diffB * diffB;
-        });
-        const den = Math.sqrt(denA * denB);
-        if (den === 0) return `Correlation between '${colA}' and '${colB}': 0.0000`;
-        return `Pearson correlation between '${colA}' and '${colB}': ${(num / den).toFixed(4)}`;
-    },
-    getGroupSummary(data, groupCol, aggCol, aggFunc = 'mean') {
-        if (!data || data.length === 0) return "No data";
-        const groups = {};
-        data.forEach(r => {
-            const g = String(r[groupCol] ?? 'Unknown');
-            if (!groups[g]) groups[g] = [];
-            const v = parseFloat(r[aggCol]);
-            if (!isNaN(v)) groups[g].push(v);
-            else groups[g].push(1);
-        });
-        const res = {};
-        Object.entries(groups).forEach(([k, vals]) => {
-            if (aggFunc === 'sum') res[k] = vals.reduce((a, b) => a + b, 0);
-            else if (aggFunc === 'count') res[k] = vals.length;
-            else res[k] = vals.reduce((a, b) => a + b, 0) / (vals.length || 1);
-            res[k] = Math.round(res[k] * 100) / 100;
-        });
-        return `Grouped by '${groupCol}' (${aggFunc.toUpperCase()} of '${aggCol}'):\n${JSON.stringify(res, null, 2)}`;
-    }
 };
 
 /**
@@ -339,5 +222,130 @@ export function aggregateFlows(data, { sourceCol, targetCol, valCol, aggFunc = '
 
     flows.sort((a, b) => b.value - a.value);
     return typeof limit === 'number' && limit > 0 ? flows.slice(0, limit) : flows;
+}
+
+/**
+ * Analyzes dataset columns to determine initial categorical and numeric axis selections,
+ * and detects whether any unique ID column exists (distinct values = total rows).
+ */
+export function getInitialViewColumns(data) {
+    if (!data || data.length === 0) {
+        return {
+            hasIdColumn: false,
+            idColumns: [],
+            categoricalCol: '',
+            numericCol: '',
+            categoricalCols: [],
+            numericCols: []
+        };
+    }
+
+    const totalRows = data.length;
+    const cols = Object.keys(data[0] || {}).filter(c => !isInternalColumn(c));
+
+    if (cols.length === 0) {
+        return {
+            hasIdColumn: false,
+            idColumns: [],
+            categoricalCol: '',
+            numericCol: '',
+            categoricalCols: [],
+            numericCols: []
+        };
+    }
+
+    const idCols = [];
+    const colDistinctCounts = {};
+    const colTypes = {};
+
+    const isIdName = c => /^(id|_id|uuid|guid|pk|index|row_id|key|code)$/i.test(c) || /(_id|Id|ID)$/.test(c);
+    const isMeasureName = c => /qty|quantity|count|amount|total|volume|sales|revenue|profit|salary|price|cost|weight|height|duration|rate|percent|score|value|val|sum/i.test(c);
+
+    cols.forEach(col => {
+        let isUnique = totalRows > 1;
+        const seen = new Set();
+        for (let i = 0; i < totalRows; i++) {
+            const v = data[i][col];
+            if (v === null || v === undefined || v === '') {
+                isUnique = false;
+            } else if (seen.has(v)) {
+                isUnique = false;
+            } else {
+                seen.add(v);
+            }
+        }
+        colDistinctCounts[col] = seen.size;
+
+        for (let r = 0; r < Math.min(totalRows, 50); r++) {
+            const val = data[r][col];
+            if (val !== null && val !== undefined && val !== '') {
+                colTypes[col] = detectType(val);
+                break;
+            }
+        }
+        if (!colTypes[col]) colTypes[col] = 'String';
+
+        const isNumeric = colTypes[col] === 'Number';
+        const isStrictId = isUnique && seen.size === totalRows && (
+            isIdName(col) ||
+            (!isNumeric && !isMeasureName(col)) ||
+            (isNumeric && isIdName(col))
+        );
+
+        if (isStrictId) {
+            idCols.push(col);
+        }
+    });
+
+    const hasIdColumn = idCols.length > 0;
+    const numericCols = cols.filter(c => colTypes[c] === 'Number');
+
+    const nonIdCols = cols.filter(c => !idCols.includes(c));
+
+    const scoredCategoricals = (nonIdCols.length > 0 ? nonIdCols : cols).map(c => {
+        const type = colTypes[c];
+        const distinct = colDistinctCounts[c] || 0;
+        let score = 0;
+
+        if (type === 'String' || type === 'Boolean') {
+            score += 100;
+            if (distinct >= 2 && distinct <= 30) score += 50;
+            else if (distinct <= 100) score += 25;
+            else if (distinct > 500) score -= 30;
+        } else if (type === 'Date' || type === 'DateTime' || type === 'Time') {
+            score += 60;
+            if (distinct <= 50) score += 20;
+        } else if (type === 'Number') {
+            if (distinct >= 2 && distinct <= 20 && distinct < totalRows) {
+                score += 40;
+            } else {
+                score -= 50;
+            }
+        }
+
+        if (isIdName(c)) score -= 60;
+        if (idCols.includes(c)) score -= 200;
+
+        return { col: c, score, distinct, type };
+    });
+
+    scoredCategoricals.sort((a, b) => b.score - a.score);
+
+    const categoricalCol = scoredCategoricals[0]?.col || cols[0];
+
+    const validNumeric = numericCols.filter(c => !idCols.includes(c) || numericCols.length === 1);
+    let numericCol = validNumeric.find(c => c !== categoricalCol) || validNumeric[0];
+    if (!numericCol) {
+        numericCol = cols.find(c => c !== categoricalCol && !idCols.includes(c)) || cols.find(c => c !== categoricalCol) || cols[0];
+    }
+
+    return {
+        hasIdColumn,
+        idColumns: idCols,
+        categoricalCol,
+        numericCol,
+        categoricalCols: scoredCategoricals.map(s => s.col),
+        numericCols
+    };
 }
 

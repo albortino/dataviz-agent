@@ -1,8 +1,11 @@
 /**
  * Browser-Direct ReAct Agent Module
  * Executes LLM queries directly from the browser (bypassing backend server).
- * Enables VPN-restricted private Azure OpenAI endpoints to communicate with DuckDB-Wasm.
+ * Enables VPN-restricted private Azure OpenAI, OpenAI-compatible, and Anthropic endpoints to communicate with DuckDB-Wasm.
  */
+
+import { quoteIdent } from './duckdb-engine.js';
+import { LlmAuthError, extractCodeFence } from './studio-utils.js';
 
 /**
  * Checks if a given URL points to Azure OpenAI
@@ -10,6 +13,14 @@
 export function isAzureEndpoint(url) {
     if (!url) return false;
     return url.includes('openai.azure.com') || url.includes('azure.com');
+}
+
+/**
+ * Checks if a given URL points to Anthropic Messages API
+ */
+export function isAnthropicEndpoint(url) {
+    if (!url) return false;
+    return String(url).toLowerCase().includes('anthropic.com');
 }
 
 /**
@@ -39,10 +50,68 @@ export function resolveOpenAIEndpoint(url) {
 }
 
 /**
+ * Resolves Anthropic /v1/messages endpoint
+ */
+export function resolveAnthropicEndpoint(url) {
+    let clean = (url || '').trim() || 'https://api.anthropic.com';
+    if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
+        clean = `https://${clean}`;
+    }
+    clean = clean.replace(/\/+$/, '');
+    if (clean.endsWith('/messages')) return clean;
+    if (clean.endsWith('/v1')) return `${clean}/messages`;
+    return `${clean}/v1/messages`;
+}
+
+function buildProviderRequestConfig({ apiKey, baseUrl, model, apiVersion }) {
+    const key = (apiKey || '').trim();
+    const url = (baseUrl || '').trim();
+    const mdl = (model || '').trim() || 'gpt-4o';
+
+    if (isAzureEndpoint(url)) {
+        const endpoint = cleanAzureEndpoint(url);
+        const ver = (apiVersion || '').trim() || '2024-10-21';
+        return {
+            provider: 'azure',
+            model: mdl,
+            url: `${endpoint}/openai/deployments/${encodeURIComponent(mdl)}/chat/completions?api-version=${encodeURIComponent(ver)}`,
+            headers: {
+                'Content-Type': 'application/json',
+                'api-key': key
+            }
+        };
+    }
+
+    if (isAnthropicEndpoint(url)) {
+        const headers = {
+            'Content-Type': 'application/json',
+            'anthropic-version': '2023-06-01',
+            'anthropic-dangerous-direct-browser-access': 'true'
+        };
+        if (key) headers['x-api-key'] = key;
+        return {
+            provider: 'anthropic',
+            model: mdl,
+            url: resolveAnthropicEndpoint(url),
+            headers
+        };
+    }
+
+    const headers = { 'Content-Type': 'application/json' };
+    if (key) headers['Authorization'] = `Bearer ${key}`;
+    return {
+        provider: 'openai',
+        model: mdl,
+        url: resolveOpenAIEndpoint(url),
+        headers
+    };
+}
+
+/**
  * Validates direct LLM credentials from the browser.
  * Useful for VPN endpoints that the backend cannot reach.
  */
-export async function validateBrowserDirectConnection({ apiKey, baseUrl, model, apiVersion, timeout = 2000 }) {
+export async function validateBrowserDirectConnection({ apiKey, baseUrl, model, apiVersion, timeout = 6000 }) {
     const key = (apiKey || '').trim();
     const url = (baseUrl || '').trim();
     const mdl = (model || '').trim() || 'gpt-4o';
@@ -60,34 +129,15 @@ export async function validateBrowserDirectConnection({ apiKey, baseUrl, model, 
     const timer = setTimeout(() => controller.abort(), timeout);
 
     try {
-        let testUrl = '';
-        let body = null;
-        const headers = { 'Content-Type': 'application/json' };
+        const cfg = buildProviderRequestConfig({ apiKey: key, baseUrl: url, model: mdl, apiVersion });
+        const payload = cfg.provider === 'azure'
+            ? { messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 }
+            : { model: cfg.model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 };
 
-        if (isAzureEndpoint(url)) {
-            const endpoint = cleanAzureEndpoint(url);
-            const ver = (apiVersion || '').trim() || '2024-10-21';
-            testUrl = `${endpoint}/openai/deployments/${encodeURIComponent(mdl)}/chat/completions?api-version=${encodeURIComponent(ver)}`;
-            headers['api-key'] = key;
-            body = JSON.stringify({
-                messages: [{ role: 'user', content: 'ping' }],
-                max_tokens: 1
-            });
-        } else {
-            const endpoint = resolveOpenAIEndpoint(url);
-            testUrl = endpoint;
-            if (key) headers['Authorization'] = `Bearer ${key}`;
-            body = JSON.stringify({
-                model: mdl,
-                messages: [{ role: 'user', content: 'ping' }],
-                max_tokens: 1
-            });
-        }
-
-        const resp = await fetch(testUrl, {
+        const resp = await fetch(cfg.url, {
             method: 'POST',
-            headers,
-            body,
+            headers: cfg.headers,
+            body: JSON.stringify(payload),
             signal: controller.signal
         });
         clearTimeout(timer);
@@ -109,7 +159,7 @@ export async function validateBrowserDirectConnection({ apiKey, baseUrl, model, 
     } catch (e) {
         clearTimeout(timer);
         if (e.name === 'AbortError') {
-            return { valid: false, error: 'Timeout after 2s', model: mdl, timeout: true };
+            return { valid: false, error: 'Timeout after 6s', model: mdl, timeout: true };
         }
         return {
             valid: false,
@@ -321,6 +371,8 @@ export function getActiveBrowserTools(activeSkills = ['dataviz', 'data-audit']) 
     return hasAutoExplore ? [...base, PUBLISH_CANVAS_STORY_TOOL] : base;
 }
 
+const ALLOWED_AGG_FUNCS = new Set(['AVG', 'SUM', 'COUNT', 'MIN', 'MAX', 'MEDIAN']);
+
 /**
  * Dispatches tool execution to the browser's DuckDB-Wasm engine
  */
@@ -365,27 +417,33 @@ export async function executeBrowserTool(callName, callArgs, duckdbEngine) {
         case 'get_unique_values': {
             const col = args.column || (args.columns && args.columns[0]);
             if (!col) return 'Error: column not specified';
-            const rows = await duckdbEngine.queryRows(`SELECT DISTINCT "${col}" FROM dataset WHERE "${col}" IS NOT NULL LIMIT 50;`);
+            const qCol = quoteIdent(col);
+            const rows = await duckdbEngine.queryRows(`SELECT DISTINCT ${qCol} FROM dataset WHERE ${qCol} IS NOT NULL LIMIT 50;`);
             return JSON.stringify(rows.map(r => r[col]), null, 2);
         }
         case 'calculate_sum': {
             const col = args.column || (args.columns && args.columns[0]);
             if (!col) return 'Error: column not specified';
-            const rows = await duckdbEngine.queryRows(`SELECT SUM("${col}") AS total FROM dataset;`);
+            const rows = await duckdbEngine.queryRows(`SELECT SUM(${quoteIdent(col)}) AS total FROM dataset;`);
             return JSON.stringify(rows[0] || {}, null, 2);
         }
         case 'calculate_mean': {
             const col = args.column || (args.columns && args.columns[0]);
             if (!col) return 'Error: column not specified';
-            const rows = await duckdbEngine.queryRows(`SELECT AVG("${col}") AS mean FROM dataset;`);
+            const rows = await duckdbEngine.queryRows(`SELECT AVG(${quoteIdent(col)}) AS mean FROM dataset;`);
             return JSON.stringify(rows[0] || {}, null, 2);
         }
         case 'get_group_summary': {
             const grp = args.group_col || args.group;
             const aggCol = args.agg_col || args.column;
-            const func = (args.agg_func || 'mean').toUpperCase() === 'MEAN' ? 'AVG' : (args.agg_func || 'sum').toUpperCase();
             if (!grp || !aggCol) return 'Error: group_col and agg_col must be specified';
-            const rows = await duckdbEngine.queryRows(`SELECT "${grp}", ${func}("${aggCol}") AS metric FROM dataset GROUP BY "${grp}" ORDER BY metric DESC LIMIT 25;`);
+            const rawFunc = String(args.agg_func || 'mean').trim().toUpperCase();
+            const func = rawFunc === 'MEAN' ? 'AVG' : rawFunc;
+            if (!ALLOWED_AGG_FUNCS.has(func)) {
+                return `Error: unsupported agg_func '${args.agg_func}'. Allowed: ${Array.from(ALLOWED_AGG_FUNCS).join(', ')}`;
+            }
+            const qGrp = quoteIdent(grp);
+            const rows = await duckdbEngine.queryRows(`SELECT ${qGrp}, ${func}(${quoteIdent(aggCol)}) AS metric FROM dataset GROUP BY ${qGrp} ORDER BY metric DESC LIMIT 25;`);
             return JSON.stringify(rows, null, 2);
         }
         case 'list_columns': {
@@ -454,6 +512,222 @@ function createRequestAbortSignal(externalSignal, timeoutMs = REQUEST_TIMEOUT_MS
     };
 }
 
+function toAnthropicTools(openAiTools = []) {
+    return openAiTools.map(t => ({
+        name: t.function?.name,
+        description: t.function?.description || '',
+        input_schema: t.function?.parameters || { type: 'object', properties: {} }
+    }));
+}
+
+function toAnthropicToolChoice(toolChoice) {
+    if (toolChoice && typeof toolChoice === 'object' && toolChoice.function?.name) {
+        return { type: 'tool', name: toolChoice.function.name };
+    }
+    return { type: 'auto' };
+}
+
+function toAnthropicMessages(openAiMessages = []) {
+    const systemParts = [];
+    const converted = [];
+    let pendingToolResults = [];
+
+    const flushToolResults = () => {
+        if (pendingToolResults.length > 0) {
+            converted.push({ role: 'user', content: pendingToolResults });
+            pendingToolResults = [];
+        }
+    };
+
+    for (const msg of openAiMessages) {
+        if (!msg) continue;
+        if (msg.role === 'system') {
+            if (msg.content) systemParts.push(String(msg.content));
+            continue;
+        }
+        if (msg.role === 'tool') {
+            pendingToolResults.push({
+                type: 'tool_result',
+                tool_use_id: msg.tool_call_id,
+                content: String(msg.content ?? '')
+            });
+            continue;
+        }
+        flushToolResults();
+
+        if (msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+            const blocks = [];
+            if (msg.content) {
+                blocks.push({ type: 'text', text: String(msg.content) });
+            }
+            for (const tc of msg.tool_calls) {
+                let parsedInput = {};
+                const rawArgs = tc.function?.arguments;
+                if (rawArgs && typeof rawArgs === 'object') {
+                    parsedInput = rawArgs;
+                } else if (typeof rawArgs === 'string' && rawArgs.trim()) {
+                    try { parsedInput = JSON.parse(rawArgs); } catch { parsedInput = {}; }
+                }
+                blocks.push({
+                    type: 'tool_use',
+                    id: tc.id,
+                    name: tc.function?.name,
+                    input: parsedInput
+                });
+            }
+            converted.push({ role: 'assistant', content: blocks });
+        } else {
+            converted.push({
+                role: msg.role === 'assistant' ? 'assistant' : 'user',
+                content: String(msg.content ?? '')
+            });
+        }
+    }
+    flushToolResults();
+
+    return {
+        system: systemParts.join('\n\n'),
+        messages: converted
+    };
+}
+
+function parseAnthropicResponse(data) {
+    const blocks = Array.isArray(data?.content) ? data.content : [];
+    const textParts = [];
+    const toolCalls = [];
+
+    for (const block of blocks) {
+        if (!block) continue;
+        if (block.type === 'text' && block.text) {
+            textParts.push(block.text);
+        } else if (block.type === 'tool_use') {
+            toolCalls.push({
+                id: block.id,
+                type: 'function',
+                function: {
+                    name: block.name,
+                    arguments: JSON.stringify(block.input ?? {})
+                }
+            });
+        }
+    }
+
+    return {
+        content: textParts.join(''),
+        tool_calls: toolCalls
+    };
+}
+
+async function fetchLlmJson({ url, headers, body, providerBaseUrl, abortSignal, timeoutMs = REQUEST_TIMEOUT_MS }) {
+    const reqAbort = createRequestAbortSignal(abortSignal, timeoutMs);
+    let response;
+    try {
+        response = await fetch(url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body),
+            signal: reqAbort.signal
+        });
+    } catch (fetchErr) {
+        reqAbort.cleanup();
+        if (abortSignal?.aborted || (fetchErr?.name === 'AbortError' && !reqAbort.didTimeout())) {
+            return { aborted: true, data: null };
+        }
+        if (reqAbort.didTimeout() || fetchErr?.name === 'AbortError') {
+            throw new Error(`LLM request timed out after ${Math.round(timeoutMs / 1000)}s.`);
+        }
+        if (fetchErr?.name === 'TypeError') {
+            const origin = typeof window !== 'undefined' && window.location ? window.location.origin : 'unknown';
+            throw new Error(
+                `Direct browser connection failed (Network or CORS error). ` +
+                `Ensure your machine is connected to the VPN and that CORS is enabled on ${providerBaseUrl} for origin "${origin}".`
+            );
+        }
+        throw fetchErr;
+    }
+    reqAbort.cleanup();
+
+    if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        const errDetail = errData.error?.message || errData.detail || `Provider error (${response.status}): ${response.statusText}`;
+        if (response.status === 401 || response.status === 403) {
+            throw new LlmAuthError(errDetail);
+        }
+        throw new Error(`LLM Error: ${errDetail}`);
+    }
+
+    return { aborted: false, data: await response.json() };
+}
+
+/**
+ * Executes a single tool-free completion directly from the browser (OpenAI, Azure, Anthropic).
+ */
+export async function generateBrowserCompletion({
+    systemPrompt,
+    sampleData = [],
+    codeRegex,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+    apiKey,
+    baseUrl,
+    model,
+    apiVersion
+}) {
+    const key = (apiKey || '').trim();
+    const url = (baseUrl || '').trim();
+    const isLocal = url.includes('localhost') || url.includes('127.0.0.1');
+    if (!key && !isLocal) {
+        throw new LlmAuthError('No API Key configured. Please enter your API key in Settings.');
+    }
+
+    const cfg = buildProviderRequestConfig({ apiKey: key, baseUrl: url, model, apiVersion });
+    const sampleRows = Array.isArray(sampleData) ? sampleData.slice(0, 20) : [];
+    const sampleBlock = sampleRows.length > 0
+        ? `\n\nSample rows (${sampleRows.length}):\n${JSON.stringify(sampleRows)}`
+        : '';
+    const userPrompt = `${systemPrompt || ''}${sampleBlock}`;
+    const systemInstruction = 'You are a concise data visualization code generator. Follow all formatting instructions strictly.';
+
+    const requestBody = cfg.provider === 'anthropic'
+        ? {
+            model: cfg.model,
+            max_tokens: 4096,
+            temperature: 0.1,
+            system: systemInstruction,
+            messages: [{ role: 'user', content: userPrompt }]
+        }
+        : {
+            ...(cfg.provider === 'azure' ? {} : { model: cfg.model }),
+            messages: [
+                { role: 'system', content: systemInstruction },
+                { role: 'user', content: userPrompt }
+            ],
+            temperature: 0.1
+        };
+
+    const res = await fetchLlmJson({
+        url: cfg.url,
+        headers: cfg.headers,
+        body: requestBody,
+        providerBaseUrl: url,
+        timeoutMs
+    });
+
+    const answer = cfg.provider === 'anthropic'
+        ? parseAnthropicResponse(res.data).content
+        : (res.data?.choices?.[0]?.message?.content || '');
+
+    if (!answer || !String(answer).trim()) {
+        throw new Error('LLM returned an empty or invalid response.');
+    }
+
+    if (codeRegex) {
+        const extracted = extractCodeFence(answer, [], codeRegex);
+        if (extracted) return extracted;
+    }
+
+    return String(answer).trim();
+}
+
 /**
  * Runs a multi-step ReAct agent loop entirely in the browser
  */
@@ -479,10 +753,8 @@ export async function runBrowserDirectAgent({
         return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
     }
 
-    const key = (apiKey || '').trim();
     const url = (baseUrl || '').trim();
-    const mdl = (model || '').trim() || 'gpt-4o';
-    const isAzure = isAzureEndpoint(url);
+    const cfg = buildProviderRequestConfig({ apiKey, baseUrl: url, model, apiVersion });
     const isAutoExplore = activeSkills.includes('auto-explore');
 
     // Retrieve dataset schema and profile
@@ -528,19 +800,6 @@ ${isAutoExplore ? '- AUTO-EXPLORE MODE: Run targeted SQL/statistical checks to u
         ];
     }
 
-    let requestUrl = '';
-    const headers = { 'Content-Type': 'application/json' };
-
-    if (isAzure) {
-        const endpoint = cleanAzureEndpoint(url);
-        const ver = (apiVersion || '').trim() || '2024-10-21';
-        requestUrl = `${endpoint}/openai/deployments/${encodeURIComponent(mdl)}/chat/completions?api-version=${encodeURIComponent(ver)}`;
-        headers['api-key'] = key;
-    } else {
-        requestUrl = resolveOpenAIEndpoint(url);
-        if (key) headers['Authorization'] = `Bearer ${key}`;
-    }
-
     const tools = getActiveBrowserTools(activeSkills);
     const maxSteps = 10;
     let storyPayload = null;
@@ -563,61 +822,56 @@ ${isAutoExplore ? '- AUTO-EXPLORE MODE: Run targeted SQL/statistical checks to u
         const isLastStep = (step === maxSteps - 1);
         const forcePublish = isLastStep && isAutoExplore && !storyPayload;
 
-        const requestBody = {
-            model: mdl,
-            messages: messages,
-            temperature: 0.1
-        };
-
-        if (forcePublish) {
-            requestBody.tools = [PUBLISH_CANVAS_STORY_TOOL];
-            requestBody.tool_choice = { type: 'function', function: { name: 'publish_canvas_story' } };
-        } else if (!isLastStep) {
-            requestBody.tools = tools;
-            requestBody.tool_choice = 'auto';
+        let requestBody;
+        if (cfg.provider === 'anthropic') {
+            const anthropicPayload = toAnthropicMessages(messages);
+            requestBody = {
+                model: cfg.model,
+                max_tokens: 4096,
+                temperature: 0.1,
+                ...(anthropicPayload.system ? { system: anthropicPayload.system } : {}),
+                messages: anthropicPayload.messages
+            };
+            if (forcePublish) {
+                requestBody.tools = toAnthropicTools([PUBLISH_CANVAS_STORY_TOOL]);
+                requestBody.tool_choice = toAnthropicToolChoice({ type: 'function', function: { name: 'publish_canvas_story' } });
+            } else if (!isLastStep) {
+                requestBody.tools = toAnthropicTools(tools);
+                requestBody.tool_choice = toAnthropicToolChoice('auto');
+            }
+        } else {
+            requestBody = {
+                ...(cfg.provider === 'azure' ? {} : { model: cfg.model }),
+                messages,
+                temperature: 0.1
+            };
+            if (forcePublish) {
+                requestBody.tools = [PUBLISH_CANVAS_STORY_TOOL];
+                requestBody.tool_choice = { type: 'function', function: { name: 'publish_canvas_story' } };
+            } else if (!isLastStep) {
+                requestBody.tools = tools;
+                requestBody.tool_choice = 'auto';
+            }
         }
 
-        const reqAbort = createRequestAbortSignal(abortSignal, REQUEST_TIMEOUT_MS);
-        let response;
-        try {
-            response = await fetch(requestUrl, {
-                method: 'POST',
-                headers: headers,
-                body: JSON.stringify(requestBody),
-                signal: reqAbort.signal
-            });
-        } catch (fetchErr) {
-            reqAbort.cleanup();
-            if (abortSignal?.aborted || (fetchErr?.name === 'AbortError' && !reqAbort.didTimeout())) {
-                return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
-            }
-            if (reqAbort.didTimeout() || fetchErr?.name === 'AbortError') {
-                throw new Error('LLM request timed out after 45s.');
-            }
-            if (fetchErr.name === 'TypeError') {
-                const origin = typeof window !== 'undefined' && window.location ? window.location.origin : 'unknown';
-                throw new Error(
-                    `Direct browser connection failed (Network or CORS error). ` +
-                    `Ensure your machine is connected to the VPN and that CORS is enabled on ${url} for origin "${origin}".`
-                );
-            }
-            throw fetchErr;
-        }
-        reqAbort.cleanup();
-
-        if (!response.ok) {
-            const errData = await response.json().catch(() => ({}));
-            const errDetail = errData.error?.message || errData.detail || `Provider error (${response.status}): ${response.statusText}`;
-            throw new Error(`LLM Error: ${errDetail}`);
+        const res = await fetchLlmJson({
+            url: cfg.url,
+            headers: cfg.headers,
+            body: requestBody,
+            providerBaseUrl: url,
+            abortSignal,
+            timeoutMs: REQUEST_TIMEOUT_MS
+        });
+        if (res.aborted) {
+            return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
         }
 
-        const data = await response.json();
-        const choice = data.choices && data.choices[0];
-        if (!choice || !choice.message) {
+        const msg = cfg.provider === 'anthropic'
+            ? (Array.isArray(res.data?.content) ? parseAnthropicResponse(res.data) : null)
+            : res.data?.choices?.[0]?.message;
+        if (!msg) {
             throw new Error('LLM returned an empty or invalid response.');
         }
-
-        const msg = choice.message;
 
         if (msg.tool_calls && msg.tool_calls.length > 0 && (!isLastStep || forcePublish)) {
             messages.push({

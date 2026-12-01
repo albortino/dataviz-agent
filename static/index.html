@@ -7,8 +7,11 @@
     <title>Dataviz-Agent</title>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
     <link rel="shortcut icon" href="/static/favicon.ico">
-    <link rel="stylesheet" href="/static/variables.css?v=20261020_v7">
-    <link rel="stylesheet" href="/static/style.css?v=20261020_v7">
+    <link rel="stylesheet" href="/static/variables.css">
+    <link rel="stylesheet" href="/static/shell.css">
+    <link rel="stylesheet" href="/static/studios.css">
+    <link rel="stylesheet" href="/static/canvas.css">
+    <link rel="stylesheet" href="/static/agent.css">
     <!-- LineUp.js CSS and JS from a CDN -->
     <link rel="stylesheet" href="https://unpkg.com/lineupjs/build/LineUpJS.css">
     <!-- Tabulator for Data View & Preparation Table -->
@@ -76,7 +79,8 @@
                     </div>
                     <button id="set-data-btn" class="dropdown-item" role="menuitem" title="Upload CSV or paste data">
                         <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i></div>
+                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-cloud-arrow-up"
+                                    aria-hidden="true"></i></div>
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">Load / Change Data</span>
                                 <span class="dropdown-item-sub">Upload CSV file or paste raw data</span>
@@ -85,7 +89,8 @@
                     </button>
                     <button id="dummy-data-btn" class="dropdown-item" role="menuitem" title="Load sample dataset">
                         <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i></div>
+                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-wand-magic-sparkles"
+                                    aria-hidden="true"></i></div>
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">Try Demo Data</span>
                                 <span class="dropdown-item-sub">Load sample dataset to explore</span>
@@ -96,7 +101,8 @@
                     <button id="open-data-view-btn" class="dropdown-item" role="menuitem" disabled
                         title="Transform, rename, and edit columns (Data View Table)">
                         <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-table-columns" aria-hidden="true"></i></div>
+                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-table-columns"
+                                    aria-hidden="true"></i></div>
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">Transform &amp; Edit Columns</span>
                                 <span class="dropdown-item-sub">Rename and alter columns, cast types</span>
@@ -106,7 +112,8 @@
                     <div class="dropdown-divider"></div>
                     <button id="reset-btn" class="dropdown-item danger" role="menuitem" disabled title="Reset Dataset">
                         <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-arrow-rotate-left" aria-hidden="true"></i></div>
+                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-arrow-rotate-left"
+                                    aria-hidden="true"></i></div>
                             <div class="dropdown-item-text-group">
                                 <span class="dropdown-item-label">Reset Dataset</span>
                                 <span class="dropdown-item-sub">Clear data &amp; return to welcome</span>
@@ -138,9 +145,8 @@
                         <span id="plots-primary-label">Charts</span>
                     </button>
                     <!-- Button is intentionally not disabled as it would completely disable the button for any event (see main.js)  -->
-                    <button id="plots-menu-toggle-btn" class="button icon-button split-hub-toggle"
-                        aria-expanded="false" aria-haspopup="menu" aria-controls="plots-popover-menu"
-                        aria-label="Switch chart engine"
+                    <button id="plots-menu-toggle-btn" class="button icon-button split-hub-toggle" aria-expanded="false"
+                        aria-haspopup="menu" aria-controls="plots-popover-menu" aria-label="Switch chart engine"
                         title="Switch chart engine (Vega-Lite, Sankey, Mermaid, Particles)">
                         <i class="fa-solid fa-chevron-down caret" aria-hidden="true"></i>
                     </button>
@@ -150,36 +156,44 @@
                             <div class="dropdown-header-desc">Switch chart engine for the Charts view</div>
                         </div>
 
-                        <button type="button" id="plots-item-vega" class="dropdown-item active" data-view="vega" role="menuitem">
+                        <button type="button" id="plots-item-vega" class="dropdown-item active" data-view="vega"
+                            role="menuitem">
                             <div class="dropdown-item-content">
-                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-chart-simple" aria-hidden="true"></i></div>
+                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-chart-simple"
+                                        aria-hidden="true"></i></div>
                                 <div class="dropdown-item-text-group">
                                     <span class="dropdown-item-label">Vega-Lite Charts</span>
                                     <span class="dropdown-item-sub">Sophisticated charting library</span>
                                 </div>
                             </div>
                         </button>
-                        <button type="button" id="plots-item-sankey" class="dropdown-item" data-view="sankey" role="menuitem">
+                        <button type="button" id="plots-item-sankey" class="dropdown-item" data-view="sankey"
+                            role="menuitem">
                             <div class="dropdown-item-content">
-                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-diagram-project" aria-hidden="true"></i></div>
+                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-diagram-project"
+                                        aria-hidden="true"></i></div>
                                 <div class="dropdown-item-text-group">
                                     <span class="dropdown-item-label">Sankey Diagram</span>
                                     <span class="dropdown-item-sub">Flow &amp; pathway routing</span>
                                 </div>
                             </div>
                         </button>
-                        <button type="button" id="plots-item-mermaid" class="dropdown-item" data-view="mermaid" role="menuitem">
+                        <button type="button" id="plots-item-mermaid" class="dropdown-item" data-view="mermaid"
+                            role="menuitem">
                             <div class="dropdown-item-content">
-                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-code-fork" aria-hidden="true"></i></div>
+                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-code-fork"
+                                        aria-hidden="true"></i></div>
                                 <div class="dropdown-item-text-group">
                                     <span class="dropdown-item-label">Mermaid</span>
                                     <span class="dropdown-item-sub">Effective charts for Markdown</span>
                                 </div>
                             </div>
                         </button>
-                        <button type="button" id="plots-item-sanddance" class="dropdown-item" data-view="sanddance" role="menuitem">
+                        <button type="button" id="plots-item-sanddance" class="dropdown-item" data-view="sanddance"
+                            role="menuitem">
                             <div class="dropdown-item-content">
-                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-braille" aria-hidden="true"></i></div>
+                                <div class="dropdown-item-icon-box"><i class="fa-solid fa-braille"
+                                        aria-hidden="true"></i></div>
                                 <div class="dropdown-item-text-group">
                                     <span class="dropdown-item-label">Sanddance Particles</span>
                                     <span class="dropdown-item-sub">3D unit scatter &amp; density charts</span>
@@ -213,7 +227,8 @@
                 </button>
                 <button id="header-controls-toggle-btn" class="icon-button copilot-header-btn hidden"
                     title="Toggle Controls (⌘I)">
-                    <i class="fa-solid fa-sliders" aria-hidden="true"></i><span id="header-controls-label">Controls</span>
+                    <i class="fa-solid fa-sliders" aria-hidden="true"></i><span
+                        id="header-controls-label">Controls</span>
                 </button>
 
                 <button id="show-agent-btn" class="icon-button copilot-header-btn" disabled
@@ -221,88 +236,12 @@
                     <i class="fa-solid fa-robot" aria-hidden="true"></i><span>Agent</span>
                 </button>
             </div>
-            <!-- Unified Workspace Menu Hub -->
-            <div class="dropdown-wrapper">
-                <button id="workspace-dropdown-btn" class="button icon-button dropdown-trigger-btn"
-                    aria-expanded="false" aria-haspopup="menu" aria-controls="workspace-dropdown-menu"
-                    aria-label="Workspace management, sessions, settings, and documentation"
-                    title="Workspace management, sessions, settings &amp; docs">
-                    <i class="fa-solid fa-sliders" aria-hidden="true"></i>
-                    <!--span>Workspace</span-->
-                    <!--i class="fa-solid fa-chevron-down caret"></i-->
-                </button>
-                <div id="workspace-dropdown-menu" class="dropdown-menu" role="menu">
-                    <div class="dropdown-header-block">
-                        <div class="dropdown-header-title">Workspace &amp; Sessions</div>
-                        <div class="dropdown-header-desc">Manage project state and configuration</div>
-                    </div>
-                    <button id="export-session-btn" class="dropdown-item" role="menuitem" title="Export Session (JSON)">
-                        <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-file-export" aria-hidden="true"></i></div>
-                            <div class="dropdown-item-text-group">
-                                <span class="dropdown-item-label">Export Session (.json)</span>
-                                <span class="dropdown-item-sub">Download data, charts &amp; state</span>
-                            </div>
-                        </div>
-                    </button>
-                    <button id="export-report-btn" class="dropdown-item" role="menuitem" title="Export Analytical Memo for Coding Assistants">
-                        <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-file-lines" aria-hidden="true"></i></div>
-                            <div class="dropdown-item-text-group">
-                                <span class="dropdown-item-label">Export Memo (REPORT.md)</span>
-                                <span class="dropdown-item-sub">Analytical brief &amp; prompt for coding agents</span>
-                            </div>
-                        </div>
-                    </button>
-                    <button id="load-session-btn" class="dropdown-item" role="menuitem" title="Load Session">
-                        <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-folder-open" aria-hidden="true"></i></div>
-                            <div class="dropdown-item-text-group">
-                                <span class="dropdown-item-label">Load Session File</span>
-                                <span class="dropdown-item-sub">Restore a saved workspace</span>
-                            </div>
-                        </div>
-                    </button>
-                    <div class="dropdown-divider"></div>
-                    <button id="workspace-menu-model-btn" class="dropdown-item" role="menuitem" title="AI Model Configuration">
-                        <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-brain" aria-hidden="true"></i></div>
-                            <div class="dropdown-item-text-group">
-                                <span class="dropdown-item-label">AI Model Settings</span>
-                                <span class="dropdown-item-sub">Configure provider, endpoint &amp; keys</span>
-                            </div>
-                        </div>
-                    </button>
-                    <button id="workspace-menu-skills-btn" class="dropdown-item" role="menuitem" title="Agent Skills">
-                        <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-layer-group" aria-hidden="true"></i></div>
-                            <div class="dropdown-item-text-group">
-                                <span class="dropdown-item-label">Agent Skills</span>
-                                <span class="dropdown-item-sub">Manage active data audit &amp; viz abilities</span>
-                            </div>
-                        </div>
-                    </button>
-                    <div class="dropdown-divider"></div>
-                    <button id="workspace-menu-tutorial-btn" class="dropdown-item" role="menuitem" title="Quick Tour">
-                        <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-route" aria-hidden="true"></i></div>
-                            <div class="dropdown-item-text-group">
-                                <span class="dropdown-item-label">Quick Tour</span>
-                                <span class="dropdown-item-sub">Interactive 6-step walkthrough</span>
-                            </div>
-                        </div>
-                    </button>
-                    <button id="workspace-menu-docs-btn" class="dropdown-item" role="menuitem" title="Documentation &amp; Help">
-                        <div class="dropdown-item-content">
-                            <div class="dropdown-item-icon-box"><i class="fa-solid fa-book-open" aria-hidden="true"></i></div>
-                            <div class="dropdown-item-text-group">
-                                <span class="dropdown-item-label">Documentation</span>
-                                <span class="dropdown-item-sub">Guides, workflows &amp; chart types</span>
-                            </div>
-                        </div>
-                    </button>
-                </div>
-            </div>
+            <!-- Unified Inspector Drawer Trigger -->
+            <button id="workspace-dropdown-btn" class="button icon-button dropdown-trigger-btn"
+                aria-label="Settings, sessions, skills, and documentation"
+                title="Settings, sessions, skills &amp; docs">
+                <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+            </button>
         </div>
     </header>
     <main id="main-content">
@@ -311,7 +250,8 @@
             <div id="empty-state-container" class="vis-container">
                 <div class="initial-message">
                     <h2>Your data.<br><em>Interactively analyzed.</em></h2>
-                    <p>Upload a CSV, paste from clipboard, or load demo data to explore, chart, and analyze directly in your browser.</p>
+                    <p>Upload a CSV, paste from clipboard, or load demo data to explore, chart, and analyze directly in
+                        your browser.</p>
 
                     <div class="empty-state-actions">
                         <button id="empty-set-data-btn" class="button icon-button primary"
@@ -332,24 +272,31 @@
 
                     <div class="empty-state-features">
                         <div class="empty-feature-item">
-                            <span class="empty-feature-icon"><i class="fa-solid fa-table-cells" aria-hidden="true"></i></span>
+                            <span class="empty-feature-icon"><i class="fa-solid fa-table-cells"
+                                    aria-hidden="true"></i></span>
                             <span class="empty-feature-label">Table</span>
-                            <span class="empty-feature-desc">Sort, rank, and filter records with live distributions.</span>
+                            <span class="empty-feature-desc">Sort, rank, and filter records with live
+                                distributions.</span>
                         </div>
                         <div class="empty-feature-item">
-                            <span class="empty-feature-icon"><i class="fa-solid fa-chart-line" aria-hidden="true"></i></span>
+                            <span class="empty-feature-icon"><i class="fa-solid fa-chart-line"
+                                    aria-hidden="true"></i></span>
                             <span class="empty-feature-label">Explorer</span>
                             <span class="empty-feature-desc">Drag fields onto shelves for ad-hoc visual analysis.</span>
                         </div>
                         <div class="empty-feature-item">
-                            <span class="empty-feature-icon"><i class="fa-solid fa-chart-simple" aria-hidden="true"></i></span>
+                            <span class="empty-feature-icon"><i class="fa-solid fa-chart-simple"
+                                    aria-hidden="true"></i></span>
                             <span class="empty-feature-label">Charts</span>
-                            <span class="empty-feature-desc">Build Vega-Lite, Sankey, Mermaid, and 3D Particle views.</span>
+                            <span class="empty-feature-desc">Build Vega-Lite, Sankey, Mermaid, and 3D Particle
+                                views.</span>
                         </div>
                         <div class="empty-feature-item">
-                            <span class="empty-feature-icon"><i class="fa-solid fa-shapes" aria-hidden="true"></i></span>
+                            <span class="empty-feature-icon"><i class="fa-solid fa-shapes"
+                                    aria-hidden="true"></i></span>
                             <span class="empty-feature-label">Canvas</span>
-                            <span class="empty-feature-desc">Pin charts, deep-linked views, and notes to tell the story.</span>
+                            <span class="empty-feature-desc">Pin charts, deep-linked views, and notes to tell the
+                                story.</span>
                         </div>
                     </div>
                 </div>
@@ -443,7 +390,9 @@
                                     <i class="fa-solid fa-circle-info"></i>
                                     <div class="sanddance-no-id-content">
                                         <span class="sanddance-no-id-title">No ID Column Found</span>
-                                        <p class="sanddance-no-id-text">Number of distinct values &ne; number of rows in all columns. The <strong>Disaggregate</strong> by column value option should be taken.</p>
+                                        <p class="sanddance-no-id-text">Number of distinct values &ne; number of rows in
+                                            all columns. The <strong>Disaggregate</strong> by column value option should
+                                            be taken.</p>
                                     </div>
                                 </div>
                                 <label class="checkbox-label checkbox-label-compact" for="sanddance-disaggregate-check"
@@ -616,7 +565,8 @@
                                     <button id="sankey-add-text-btn" class="button icon-button"
                                         title="Add Text Annotation to Canvas"><i class="fa-solid fa-font"></i><span>Add
                                             Text</span></button>
-                                    <button id="sankey-pin-canvas-btn" class="button icon-button" title="Pin flow diagram to Insight Canvas">
+                                    <button id="sankey-pin-canvas-btn" class="button icon-button"
+                                        title="Pin flow diagram to Insight Canvas">
                                         <i class="fa-solid fa-thumbtack"></i><span>Pin to Canvas</span>
                                     </button>
                                 </div>
@@ -753,7 +703,8 @@
                                     title="Use AI Agent to generate Mermaid diagram from dataset structure">
                                     <i class="fa-solid fa-wand-magic-sparkles"></i><span>AI Generate</span>
                                 </button>
-                                <button id="mermaid-pin-canvas-btn" class="button icon-button" title="Pin diagram to Insight Canvas">
+                                <button id="mermaid-pin-canvas-btn" class="button icon-button"
+                                    title="Pin diagram to Insight Canvas">
                                     <i class="fa-solid fa-thumbtack"></i><span>Pin to Canvas</span>
                                 </button>
                                 <button id="mermaid-demo-btn" class="button icon-button"
@@ -912,8 +863,8 @@
                             <hr class="control-divider">
 
                             <!-- 2. Mark & Style Accordion -->
-                            <details class="control-group mermaid-config-details" id="vega-mark-style-group">
-                                <summary class="mermaid-config-summary">
+                            <details class="control-group studio-config-details" id="vega-mark-style-group">
+                                <summary class="studio-config-summary">
                                     <span class="cursor-pointer-no-margin">Mark &amp; Style</span>
                                     <i class="fa-solid fa-chevron-down details-chevron"></i>
                                 </summary>
@@ -954,8 +905,8 @@
                             </details>
 
                             <!-- 3. Axis & Scales Accordion -->
-                            <details class="control-group mermaid-config-details" id="vega-axis-scales-group">
-                                <summary class="mermaid-config-summary">
+                            <details class="control-group studio-config-details" id="vega-axis-scales-group">
+                                <summary class="studio-config-summary">
                                     <span class="cursor-pointer-no-margin">Axis &amp; Scales</span>
                                     <i class="fa-solid fa-chevron-down details-chevron"></i>
                                 </summary>
@@ -1019,8 +970,8 @@
                             </details>
 
                             <!-- 4. Faceting Accordion -->
-                            <details class="control-group mermaid-config-details" id="vega-faceting-group">
-                                <summary class="mermaid-config-summary">
+                            <details class="control-group studio-config-details" id="vega-faceting-group">
+                                <summary class="studio-config-summary">
                                     <span class="cursor-pointer-no-margin">Facets</span>
                                     <i class="fa-solid fa-chevron-down details-chevron"></i>
                                 </summary>
@@ -1043,7 +994,8 @@
                                     title="Use AI Agent to generate or transform Vega-Lite chart">
                                     <i class="fa-solid fa-wand-magic-sparkles"></i><span>AI Generate</span>
                                 </button>
-                                <button id="vega-pin-canvas-btn" class="button icon-button" title="Pin chart to Insight Canvas">
+                                <button id="vega-pin-canvas-btn" class="button icon-button"
+                                    title="Pin chart to Insight Canvas">
                                     <i class="fa-solid fa-thumbtack"></i><span>Pin to Canvas</span>
                                 </button>
                                 <button id="vega-demo-btn" class="button icon-button"
@@ -1096,7 +1048,8 @@
                     <button id="canvas-add-note-btn" class="icon-button copilot-header-btn" title="Add Text">
                         <i class="fa-solid fa-font"></i><span>Text</span>
                     </button>
-                    <button id="canvas-arrange-btn" class="icon-button copilot-header-btn" title="Auto-arrange cards in grid">
+                    <button id="canvas-arrange-btn" class="icon-button copilot-header-btn"
+                        title="Auto-arrange cards in grid">
                         <i class="fa-solid fa-table-cells-large"></i><span>Tidy</span>
                     </button>
                     <button id="canvas-fit-btn" class="icon-button copilot-header-btn" title="Fit all cards in view">
@@ -1104,15 +1057,18 @@
                     </button>
                     <div class="nav-separator-dot"></div>
                     <div class="canvas-zoom-group" role="group" aria-label="Canvas zoom controls">
-                        <button id="canvas-zoom-out-btn" class="icon-button copilot-header-btn" title="Zoom Out" aria-label="Zoom Out"><i class="fa-solid fa-minus" aria-hidden="true"></i></button>
+                        <button id="canvas-zoom-out-btn" class="icon-button copilot-header-btn" title="Zoom Out"
+                            aria-label="Zoom Out"><i class="fa-solid fa-minus" aria-hidden="true"></i></button>
                         <span id="canvas-zoom-level" class="canvas-zoom-text">100%</span>
-                        <button id="canvas-zoom-in-btn" class="icon-button copilot-header-btn" title="Zoom In" aria-label="Zoom In"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>
+                        <button id="canvas-zoom-in-btn" class="icon-button copilot-header-btn" title="Zoom In"
+                            aria-label="Zoom In"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>
                     </div>
                 </div>
                 <div id="canvas-world"></div>
             </div>
 
-            <div id="auto-explore-status-pill" class="auto-explore-status-pill hidden" role="status" aria-live="polite"></div>
+            <div id="auto-explore-status-pill" class="auto-explore-status-pill hidden" role="status" aria-live="polite">
+            </div>
         </div>
 
         <!-- Draggable Split-Pane Divider -->
@@ -1211,117 +1167,202 @@
         </div>
     </main>
 
-    <!-- AI Settings Modal -->
-    <div id="settings-modal" class="modal hidden">
+    <!-- Unified 4-Tab Inspector Drawer (Session | Model | Skills | Docs) -->
+    <div id="inspector-drawer" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="inspector-drawer-title">
         <div class="modal-content">
             <div class="modal-header">
                 <div class="modal-header-top-row">
                     <div class="modal-header-brand-row">
-                        <i class="fa-solid fa-brain text-primary-icon-md"></i>
+                        <i id="inspector-drawer-icon" class="fa-solid fa-brain text-primary-icon-md" aria-hidden="true"></i>
                         <div>
-                            <h2>AI Model Settings</h2>
-                            <p class="modal-header-subtitle">Configure LLM provider and API access</p>
+                            <h2 id="inspector-drawer-title">AI Model Settings</h2>
+                            <p id="inspector-drawer-subtitle" class="modal-header-subtitle">Configure LLM provider and API access</p>
                         </div>
                     </div>
-                    <button id="close-settings-modal-btn" class="modal-close-btn" title="Close"><i
+                    <button id="close-inspector-drawer-btn" class="modal-close-btn" type="button" title="Close"><i
                             class="fa-solid fa-xmark"></i></button>
                 </div>
                 <nav class="inspector-drawer-nav" aria-label="Inspector Navigation">
-                    <button type="button" class="inspector-nav-tab" data-inspector="set-data-modal"
-                        title="Dataset configuration"><i class="fa-solid fa-database"></i><span>Data</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="session-modal"
-                        title="Saved sessions"><i
-                            class="fa-solid fa-clock-rotate-left"></i><span>Session</span></button>
-                    <button type="button" class="inspector-nav-tab active" data-inspector="settings-modal"
+                    <button type="button" class="inspector-nav-tab" data-tab="session"
+                        title="Saved sessions and exports"><i class="fa-solid fa-clock-rotate-left"></i><span>Session</span></button>
+                    <button type="button" class="inspector-nav-tab active" data-tab="model"
                         title="AI Model settings"><i class="fa-solid fa-brain"></i><span>Model</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="agent-skills-modal"
+                    <button type="button" class="inspector-nav-tab" data-tab="skills"
                         title="Agent skills"><i class="fa-solid fa-layer-group"></i><span>Skills</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="docs-modal" title="Documentation"><i
-                            class="fa-solid fa-book-open"></i><span>Docs</span></button>
+                    <button type="button" class="inspector-nav-tab" data-tab="docs"
+                        title="Documentation and Quick Tour"><i class="fa-solid fa-book-open"></i><span>Docs</span></button>
                 </nav>
             </div>
-            <div class="modal-body">
-                <!-- Provider Preset Dropdown -->
-                <div class="control-group">
-                    <label for="ai-preset-select" class="settings-form-label">Provider Preset</label>
-                    <select id="ai-preset-select" class="control-select">
-                        <option value="custom">Custom Configuration</option>
-                    </select>
-                </div>
 
-                <!-- Segmented Route Switcher -->
-                <div class="control-group">
-                    <div class="settings-form-label">
-                        <span>Routing Mode</span>
-
+            <!-- Panel: Session -->
+            <div class="inspector-panel hidden" data-panel="session">
+                <div class="modal-body">
+                    <div class="session-step" id="settings-session-group">
+                        <label class="modal-section-label">Export Current Workspace</label>
+                        <div class="session-export-actions">
+                            <button type="button" id="export-session-btn" class="button icon-button" disabled>
+                                <i class="fa-solid fa-file-export"></i> <span>Export Session (.json)</span>
+                            </button>
+                            <button type="button" id="export-report-btn" class="button icon-button" disabled
+                                title="Export analytical brief for coding assistants">
+                                <i class="fa-solid fa-file-lines"></i> <span>Export Memo (REPORT.md)</span>
+                            </button>
+                        </div>
                     </div>
-                    <div class="route-segmented-control" id="ai-route-switcher">
-                        <button type="button" class="route-segmented-btn server active" data-mode="server"
-                            title="Processes prompts and python code via local backend server">
-                            <i class="fa-solid fa-server"></i> <span>Server Proxy</span>
-                        </button>
-                        <button type="button" class="route-segmented-btn direct" data-mode="browser"
-                            title="Calls LLM directly from browser (best for corporate VPN or restricted backends)">
-                            <i class="fa-solid fa-globe"></i> <span>Direct Browser</span>
-                        </button>
+
+                    <div class="session-step">
+                        <label class="modal-section-label">1. Choose Session File (.json)</label>
+                        <div id="session-file-dropzone" class="set-data-dropzone">
+                            <i class="fa-solid fa-file-arrow-up set-data-dropzone-icon"></i>
+                            <p class="set-data-dropzone-text"><strong>Click to browse</strong> or drag &amp; drop exported JSON</p>
+                            <span class="set-data-dropzone-sub">Saved visualization session configuration (.json)</span>
+                            <input type="file" id="session-file-input" accept=".json" class="hidden-element">
+                        </div>
+                        <div id="session-file-info" class="session-file-badge hidden"></div>
                     </div>
-                    <span class="settings-route-hint" id="ai-route-hint">Full agent mode (executes python and visual
-                        transformations on backend)</span>
-                </div>
 
-                <!-- Endpoint URL (Visible for Azure & Custom; hidden for standard presets) -->
-                <div class="control-group" id="ai-endpoint-group" style="display: none;">
-                    <label for="ai-base-url" id="ai-endpoint-label" class="settings-form-label">Endpoint
-                        Hostname</label>
-                    <input type="text" id="ai-base-url" class="control-input font-mono"
-                        placeholder="my-resource.openai.azure.com" value="https://api.deepseek.com">
-                </div>
+                    <div id="session-dataset-step" class="session-step hidden">
+                        <label class="modal-section-label">2. Dataset Verification</label>
+                        <div id="session-dataset-status" class="session-status-card"></div>
 
-                <!-- Model / Deployment Name -->
-                <div class="control-group" id="ai-model-group">
-                    <label for="ai-model-name" id="ai-model-name-label" class="settings-form-label">Model Name</label>
-                    <input type="text" id="ai-model-name" class="control-input font-mono" value="deepseek-chat">
-                </div>
-
-                <!-- API Key -->
-                <div class="control-group" id="ai-api-key-group">
-                    <div class="settings-form-label">
-                        <span>API Key</span>
-                        <span class="settings-route-hint">Stored safely in your browser</span>
+                        <div id="session-dataset-upload-prompt" class="hidden">
+                            <p class="session-step-note">Upload the dataset to resume analysis (columns must match):</p>
+                            <div id="session-data-dropzone" class="set-data-dropzone">
+                                <i class="fa-solid fa-cloud-arrow-up set-data-dropzone-icon"></i>
+                                <p class="set-data-dropzone-text"><strong>Click to browse</strong> or drag &amp; drop matching CSV</p>
+                                <span class="set-data-dropzone-sub">Supports .csv tabular files</span>
+                                <input type="file" id="session-data-input" accept=".csv" class="hidden-element">
+                            </div>
+                        </div>
                     </div>
-                    <input type="password" id="ai-api-key" class="control-input font-mono" placeholder="sk-...">
                 </div>
-
-                <!-- Advanced Parameters (Base URL & API Version) -->
-                <div class="settings-advanced-section" id="ai-advanced-section">
-                    <button type="button" class="settings-advanced-toggle" id="ai-adv-trigger">
-                        <i class="fa-solid fa-chevron-right"></i>
-                        <span>Advanced Parameters</span>
+                <div class="modal-footer">
+                    <button id="cancel-session-btn" class="button" type="button">Cancel</button>
+                    <button id="apply-session-btn" class="button primary" type="button" disabled>
+                        <span>Restore Session</span>
                     </button>
-                    <div class="settings-advanced-drawer" id="ai-adv-content">
-                        <div class="control-group" id="ai-adv-base-url-group">
-                            <label for="ai-adv-base-url" class="settings-form-label">Base URL</label>
-                            <input type="text" id="ai-adv-base-url" class="control-input font-mono"
-                                placeholder="https://api.deepseek.com">
+                </div>
+            </div>
+
+            <!-- Panel: Model -->
+            <div class="inspector-panel" data-panel="model">
+                <div class="modal-body">
+                    <div class="control-group">
+                        <label for="ai-preset-select" class="settings-form-label">Provider Preset</label>
+                        <select id="ai-preset-select" class="control-select">
+                            <option value="custom">Custom Configuration</option>
+                        </select>
+                    </div>
+
+                    <div class="control-group">
+                        <div class="settings-form-label">
+                            <span>Routing Mode</span>
                         </div>
-                        <div class="control-group" id="ai-api-version-group">
-                            <label for="ai-api-version" class="settings-form-label">API Version</label>
-                            <input type="text" id="ai-api-version" class="control-input font-mono"
-                                placeholder="2024-10-21" value="2024-10-21">
+                        <div class="route-segmented-control" id="ai-route-switcher">
+                            <button type="button" class="route-segmented-btn server active" data-mode="server"
+                                title="Processes prompts and python code via local backend server">
+                                <i class="fa-solid fa-server"></i> <span>Server Proxy</span>
+                            </button>
+                            <button type="button" class="route-segmented-btn direct" data-mode="browser"
+                                title="Calls LLM directly from browser (best for corporate VPN or restricted backends)">
+                                <i class="fa-solid fa-globe"></i> <span>Direct Browser</span>
+                            </button>
+                        </div>
+                        <span class="settings-route-hint" id="ai-route-hint">Full agent mode (executes python and visual
+                            transformations on backend)</span>
+                    </div>
+
+                    <div class="control-group" id="ai-endpoint-group" style="display: none;">
+                        <label for="ai-base-url" id="ai-endpoint-label" class="settings-form-label">Endpoint
+                            Hostname</label>
+                        <input type="text" id="ai-base-url" class="control-input font-mono"
+                            placeholder="my-resource.openai.azure.com" value="https://api.deepseek.com">
+                    </div>
+
+                    <div class="control-group" id="ai-model-group">
+                        <label for="ai-model-name" id="ai-model-name-label" class="settings-form-label">Model Name</label>
+                        <input type="text" id="ai-model-name" class="control-input font-mono" value="deepseek-chat">
+                    </div>
+
+                    <div class="control-group" id="ai-api-key-group">
+                        <div class="settings-form-label">
+                            <span>API Key</span>
+                            <span class="settings-route-hint">Stored safely in your browser</span>
+                        </div>
+                        <input type="password" id="ai-api-key" class="control-input font-mono" placeholder="sk-...">
+                    </div>
+
+                    <div class="settings-advanced-section" id="ai-advanced-section">
+                        <button type="button" class="settings-advanced-toggle" id="ai-adv-trigger">
+                            <i class="fa-solid fa-chevron-right"></i>
+                            <span>Advanced Parameters</span>
+                        </button>
+                        <div class="settings-advanced-drawer" id="ai-adv-content">
+                            <div class="control-group" id="ai-adv-base-url-group">
+                                <label for="ai-adv-base-url" class="settings-form-label">Base URL</label>
+                                <input type="text" id="ai-adv-base-url" class="control-input font-mono"
+                                    placeholder="https://api.deepseek.com">
+                            </div>
+                            <div class="control-group" id="ai-api-version-group">
+                                <label for="ai-api-version" class="settings-form-label">API Version</label>
+                                <input type="text" id="ai-api-version" class="control-input font-mono"
+                                    placeholder="2024-10-21" value="2024-10-21">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="ping-status-bar" id="ai-ping-status"></div>
+                </div>
+                <div class="modal-footer">
+                    <button id="test-connection-btn" class="button icon-button" type="button">
+                        <i class="fa-solid fa-bolt"></i> <span>Test Ping</span>
+                    </button>
+                    <div style="display: flex; gap: 0.5rem; align-items: center;">
+                        <button id="cancel-settings-modal-btn" class="button" type="button">Cancel</button>
+                        <button id="save-settings-btn" class="button primary" type="button">Save Settings</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Panel: Skills -->
+            <div class="inspector-panel hidden" data-panel="skills">
+                <div class="modal-body">
+                    <div class="skills-summary-banner">
+                        <label class="modal-section-label" style="margin-bottom: 0;">Active Capabilities</label>
+                        <div class="skills-active-counter">
+                            <span class="skills-pulse-dot"></span>
+                            <span id="agent-skills-active-count">4 skills active</span>
+                        </div>
+                    </div>
+                    <p class="modal-section-desc">Modular reasoning engines and verification gates for the AI Copilot.</p>
+                    <div id="agent-skills-list" class="agent-skills-list"></div>
+                </div>
+                <div class="modal-footer">
+                    <button id="cancel-agent-skills-btn" class="button" type="button">Close</button>
+                    <button id="confirm-agent-skills-btn" class="button primary" type="button">Save Skills</button>
+                </div>
+            </div>
+
+            <!-- Panel: Docs -->
+            <div class="inspector-panel hidden" data-panel="docs">
+                <div class="modal-body docs-modal-body">
+                    <div class="docs-tour-banner">
+                        <div>
+                            <strong>Quick Tour</strong>
+                            <p>6-step interactive walkthrough of core workbench controls</p>
+                        </div>
+                        <button type="button" id="workspace-menu-tutorial-btn" class="button icon-button">
+                            <i class="fa-solid fa-route" aria-hidden="true"></i> <span>Launch Tour</span>
+                        </button>
+                    </div>
+                    <div id="docs-modal-body">
+                        <div class="docs-loading-container">
+                            <i class="fa-solid fa-spinner fa-spin loading-spinner-icon"></i> Loading documentation...
                         </div>
                     </div>
                 </div>
-
-                <!-- Ping Result Toast -->
-                <div class="ping-status-bar" id="ai-ping-status"></div>
-            </div>
-            <div class="modal-footer">
-                <button id="test-connection-btn" class="button icon-button" type="button">
-                    <i class="fa-solid fa-bolt"></i> <span>Test Ping</span>
-                </button>
-                <div style="display: flex; gap: 0.5rem; align-items: center;">
-                    <button id="cancel-settings-modal-btn" class="button" type="button">Cancel</button>
-                    <button id="save-settings-btn" class="button primary" type="button">Save Settings</button>
+                <div class="modal-footer">
+                    <button id="ok-docs-modal-btn" class="button" type="button">Close</button>
                 </div>
             </div>
         </div>
@@ -1342,19 +1383,6 @@
                     <button id="close-set-data-modal-btn" class="modal-close-btn" title="Close"><i
                             class="fa-solid fa-xmark"></i></button>
                 </div>
-                <nav class="inspector-drawer-nav" aria-label="Inspector Navigation">
-                    <button type="button" class="inspector-nav-tab active" data-inspector="set-data-modal"
-                        title="Dataset configuration"><i class="fa-solid fa-database"></i><span>Data</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="session-modal"
-                        title="Saved sessions"><i
-                            class="fa-solid fa-clock-rotate-left"></i><span>Session</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="settings-modal"
-                        title="AI Model settings"><i class="fa-solid fa-brain"></i><span>Model</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="agent-skills-modal"
-                        title="Agent skills"><i class="fa-solid fa-layer-group"></i><span>Skills</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="docs-modal" title="Documentation"><i
-                            class="fa-solid fa-book-open"></i><span>Docs</span></button>
-                </nav>
             </div>
 
             <div class="route-segmented-control set-data-tabs">
@@ -1414,11 +1442,14 @@
                 </div>
             </div>
             <div class="modal-body">
-                <p style="margin-bottom: 0.75rem; color: var(--c-text);">Are you sure you want to reset the dataset? This will discard your current working state:</p>
-                <ul class="reset-effects-list" style="margin: 0; padding-left: 1.25rem; font-size: 0.85rem; color: var(--c-text-muted); display: flex; flex-direction: column; gap: 0.35rem;">
+                <p style="margin-bottom: 0.75rem; color: var(--c-ink);">Are you sure you want to reset the dataset?
+                    This will discard your current working state:</p>
+                <ul class="reset-effects-list"
+                    style="margin: 0; padding-left: 1.25rem; font-size: 0.85rem; color: var(--c-muted); display: flex; flex-direction: column; gap: 0.35rem;">
                     <li>Unload the active dataset from memory and DuckDB.</li>
                     <li>Reset all charts in Vega, Mermaid, Sankey, Graphic Walker, and SandDance.</li>
-                    <li><strong style="color: var(--c-text);">Permanently remove all pinned cards, visualizations, and notes from the Insight Canvas.</strong></li>
+                    <li><strong style="color: var(--c-ink);">Permanently remove all pinned cards, visualizations, and
+                            notes from the Insight Canvas.</strong></li>
                 </ul>
             </div>
             <div class="modal-footer">
@@ -1511,173 +1542,6 @@
                 <button id="confirm-vega-ai-modal-btn" class="button primary">
                     <i class="fa-solid fa-wand-magic-sparkles"></i><span>Generate Chart</span>
                 </button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Agent Skills Toggle Modal -->
-    <div id="agent-skills-modal" class="modal hidden">
-        <div class="modal-content">
-            <div class="modal-header">
-                <div class="modal-header-top-row">
-                    <div class="modal-header-brand-row">
-                        <i class="fa-solid fa-layer-group text-primary-icon-md"></i>
-                        <div>
-                            <h2>Agent Skills</h2>
-                            <p class="modal-header-subtitle">Active analysis modules for AI responses</p>
-                        </div>
-                    </div>
-                    <button id="close-agent-skills-modal-btn" class="modal-close-btn" title="Close"><i
-                            class="fa-solid fa-xmark"></i></button>
-                </div>
-                <nav class="inspector-drawer-nav" aria-label="Inspector Navigation">
-                    <button type="button" class="inspector-nav-tab" data-inspector="set-data-modal"
-                        title="Dataset configuration"><i class="fa-solid fa-database"></i><span>Data</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="session-modal"
-                        title="Saved sessions"><i
-                            class="fa-solid fa-clock-rotate-left"></i><span>Session</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="settings-modal"
-                        title="AI Model settings"><i class="fa-solid fa-brain"></i><span>Model</span></button>
-                    <button type="button" class="inspector-nav-tab active" data-inspector="agent-skills-modal"
-                        title="Agent skills"><i class="fa-solid fa-layer-group"></i><span>Skills</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="docs-modal" title="Documentation"><i
-                            class="fa-solid fa-book-open"></i><span>Docs</span></button>
-                </nav>
-            </div>
-            <div class="modal-body">
-                <div class="skills-summary-banner">
-                    <label class="modal-section-label" style="margin-bottom: 0;">Active Capabilities</label>
-                    <div class="skills-active-counter">
-                        <span class="skills-pulse-dot"></span>
-                        <span id="agent-skills-active-count">4 skills active</span>
-                    </div>
-                </div>
-                <p class="modal-section-desc">Modular reasoning engines and verification gates for the AI Copilot.</p>
-                <div id="agent-skills-list" class="agent-skills-list"></div>
-            </div>
-            <div class="modal-footer">
-                <button id="cancel-agent-skills-btn" class="button" type="button">Close</button>
-                <button id="confirm-agent-skills-btn" class="button primary" type="button">Save Skills</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Session Load & Verification Modal -->
-    <div id="session-modal" class="modal hidden">
-        <div class="modal-content session-modal-content">
-            <div class="modal-header">
-                <div class="modal-header-top-row">
-                    <div class="modal-header-brand-row">
-                        <i class="fa-solid fa-clock-rotate-left text-primary-icon-md"></i>
-                        <div>
-                            <h2>Manage Session</h2>
-                            <p class="modal-header-subtitle">Store and Reopen saved views, charts, and workspace state
-                            </p>
-                        </div>
-                    </div>
-                    <button id="close-session-modal-btn" class="modal-close-btn" title="Close"><i
-                            class="fa-solid fa-xmark"></i></button>
-                </div>
-                <nav class="inspector-drawer-nav" aria-label="Inspector Navigation">
-                    <button type="button" class="inspector-nav-tab" data-inspector="set-data-modal"
-                        title="Dataset configuration"><i class="fa-solid fa-database"></i><span>Data</span></button>
-                    <button type="button" class="inspector-nav-tab active" data-inspector="session-modal"
-                        title="Saved sessions"><i
-                            class="fa-solid fa-clock-rotate-left"></i><span>Session</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="settings-modal"
-                        title="AI Model settings"><i class="fa-solid fa-brain"></i><span>Model</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="agent-skills-modal"
-                        title="Agent skills"><i class="fa-solid fa-layer-group"></i><span>Skills</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="docs-modal" title="Documentation"><i
-                            class="fa-solid fa-book-open"></i><span>Docs</span></button>
-                </nav>
-            </div>
-
-            <div class="modal-body">
-                <!-- Session Management -->
-                <div class="session-step" id="settings-session-group">
-                    <label class="modal-section-label">Export Current Session</label>
-                    <button type="button" id="settings-export-session-btn" class="button icon-button"
-                        style="width: 100%;">
-                        <i class="fa-solid fa-file-export"></i> <span>Export Session (.json)</span>
-                    </button>
-                </div>
-
-                <!-- Step 1: Session File -->
-                <div class="session-step">
-                    <label class="modal-section-label">1. Choose Session File (.json)</label>
-                    <div id="session-file-dropzone" class="set-data-dropzone">
-                        <i class="fa-solid fa-file-arrow-up set-data-dropzone-icon"></i>
-                        <p class="set-data-dropzone-text"><strong>Click to browse</strong> or drag & drop exported JSON
-                        </p>
-                        <span class="set-data-dropzone-sub">Saved visualization session configuration (.json)</span>
-                        <input type="file" id="session-file-input" accept=".json" class="hidden-element">
-                    </div>
-                    <div id="session-file-info" class="session-file-badge hidden"></div>
-                </div>
-
-                <!-- Step 2: Dataset Verification -->
-                <div id="session-dataset-step" class="session-step hidden">
-                    <label class="modal-section-label">2. Dataset Verification</label>
-                    <div id="session-dataset-status" class="session-status-card"></div>
-
-                    <div id="session-dataset-upload-prompt" class="hidden">
-                        <p class="session-step-note">Upload the dataset to resume analysis (columns must match):</p>
-                        <div id="session-data-dropzone" class="set-data-dropzone">
-                            <i class="fa-solid fa-cloud-arrow-up set-data-dropzone-icon"></i>
-                            <p class="set-data-dropzone-text"><strong>Click to browse</strong> or drag & drop matching
-                                CSV</p>
-                            <span class="set-data-dropzone-sub">Supports .csv tabular files</span>
-                            <input type="file" id="session-data-input" accept=".csv" class="hidden-element">
-                        </div>
-                    </div>
-                </div>
-            </div>
-            <div class="modal-footer">
-                <button id="cancel-session-btn" class="button">Cancel</button>
-                <button id="apply-session-btn" class="button primary" disabled>
-                    <span>Restore Session</span>
-                </button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Docs / README Markdown Viewer Modal -->
-    <div id="docs-modal" class="modal hidden">
-        <div class="modal-content docs-modal-content">
-            <div class="modal-header">
-                <div class="modal-header-top-row">
-                    <div class="modal-header-brand-row">
-                        <i class="fa-solid fa-book-open text-primary-icon-md"></i>
-                        <div>
-                            <h2>Documentation</h2>
-                            <p class="modal-header-subtitle">Features, chart guides, and keyboard tips</p>
-                        </div>
-                    </div>
-                    <button id="close-docs-modal-btn" class="modal-close-btn" title="Close"><i
-                            class="fa-solid fa-xmark"></i></button>
-                </div>
-                <nav class="inspector-drawer-nav" aria-label="Inspector Navigation">
-                    <button type="button" class="inspector-nav-tab" data-inspector="set-data-modal"
-                        title="Dataset configuration"><i class="fa-solid fa-database"></i><span>Data</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="session-modal"
-                        title="Saved sessions"><i
-                            class="fa-solid fa-clock-rotate-left"></i><span>Session</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="settings-modal"
-                        title="AI Model settings"><i class="fa-solid fa-brain"></i><span>Model</span></button>
-                    <button type="button" class="inspector-nav-tab" data-inspector="agent-skills-modal"
-                        title="Agent skills"><i class="fa-solid fa-layer-group"></i><span>Skills</span></button>
-                    <button type="button" class="inspector-nav-tab active" data-inspector="docs-modal"
-                        title="Documentation"><i class="fa-solid fa-book-open"></i><span>Docs</span></button>
-                </nav>
-            </div>
-            <div class="modal-body docs-modal-body" id="docs-modal-body">
-                <div class="docs-loading-container">
-                    <i class="fa-solid fa-spinner fa-spin loading-spinner-icon"></i> Loading documentation...
-                </div>
-            </div>
-            <div class="modal-footer">
-                <button id="ok-docs-modal-btn" class="button">Close</button>
             </div>
         </div>
     </div>
@@ -1860,13 +1724,7 @@
         </div>
     </footer>
 
-    <!-- Floating AI Copilot HUD & Selection Bubble -->
-    <button id="copilot-floating-toggle" class="copilot-floating-toggle hidden" title="Toggle AI Copilot HUD">
-        <i class="fa-solid fa-wand-magic-sparkles"></i>
-    </button>
-    <div id="copilot-floating-hud" class="copilot-floating-hud hidden"></div>
-
-    <script type="module" src="/static/main.js?v=20261020_v6"></script>
+    <script type="module" src="/static/main.js"></script>
 </body>
 
 </html>

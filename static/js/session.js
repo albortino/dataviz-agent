@@ -51,16 +51,16 @@ export function validateDatasetForSession(session, dataset) {
 }
 
 /**
- * Extracts and bundles active workspace state into a JSON object and triggers a browser download.
- * 
- * @param {object} params
- * @param {Array<object>} params.currentData - Current active dataset rows
- * @param {string} params.activeView - Currently active visualizer tab identifier
- * @param {object} params.managers - References to tool managers
- * @param {object|null} params.lineupInstance - LineUp instance if active
- * @returns {object} The exported session object
+ * Pure session state serializer.
  */
-export function exportSession({ currentData, datasetName = null, activeView, managers = {}, lineupInstance = null }) {
+export function serializeSession({
+    currentData,
+    datasetName = null,
+    activeView,
+    managers = {},
+    lineupInstance = null,
+    duckdbEngine = null
+}) {
     if (!currentData || !Array.isArray(currentData) || currentData.length === 0) {
         throw new Error('Cannot export session: No active dataset loaded.');
     }
@@ -70,7 +70,7 @@ export function exportSession({ currentData, datasetName = null, activeView, man
         name: datasetName || 'dataset.csv',
         rowCount: currentData.length,
         columnCount: columns.length,
-        columns: columns
+        columns
     };
 
     let lineupDump = null;
@@ -82,16 +82,12 @@ export function exportSession({ currentData, datasetName = null, activeView, man
         }
     }
 
-    const session = {
+    return {
         format: SESSION_FORMAT,
         version: SESSION_VERSION,
         exportedAt: new Date().toISOString(),
         activeView: activeView || 'lineup',
         datasetSchema,
-        sessionDAG: (window.duckdbEngine && window.duckdbEngine.viewRegistry) ? {
-            activeViewName: window.duckdbEngine.activeViewName || 'dataset',
-            views: Array.from(window.duckdbEngine.viewRegistry.entries()).map(([k, v]) => ({ name: k, ...v }))
-        } : null,
         tools: {
             lineup: lineupDump ? { dump: lineupDump } : null,
             graphicWalker: managers.graphicWalker?.exportState ? managers.graphicWalker.exportState() : null,
@@ -103,8 +99,12 @@ export function exportSession({ currentData, datasetName = null, activeView, man
             canvas: managers.canvas?.exportState ? managers.canvas.exportState() : null
         }
     };
+}
 
-    // Download JSON
+/**
+ * Triggers a browser JSON download for a serialized session object.
+ */
+export function downloadSessionJson(session) {
     const dateStr = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const filename = `dataviz-session-${dateStr}.json`;
     const jsonStr = JSON.stringify(session, null, 2);
@@ -116,41 +116,24 @@ export function exportSession({ currentData, datasetName = null, activeView, man
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(link.href);
-
     return session;
 }
 
 /**
- * Restores tool states and activates the saved view tab.
- * 
- * @param {object} session - Validated session object
- * @param {object} handlers
- * @param {object} handlers.managers - Tool managers
- * @param {function} handlers.restoreLineup - Callback to rebuild LineUp with saved dump
- * @param {function} handlers.activateView - Callback to switch view tab
+ * Extracts and bundles active workspace state into a JSON file download.
  */
-export function restoreSessionState(session, { managers = {}, restoreLineup, activateView }) {
+export function exportSession(options) {
+    const session = serializeSession(options);
+    return downloadSessionJson(session);
+}
+
+/**
+ * Restores workspace tool states and switches to the saved active view tab.
+ */
+export async function restoreSessionState(session, { managers = {}, restoreLineup, activateView } = {}) {
     if (!session || !session.tools) return;
 
     const tools = session.tools;
-
-    // Restore DuckDB Virtual View DAG
-    if (session.sessionDAG && Array.isArray(session.sessionDAG.views) && window.duckdbEngine) {
-        (async () => {
-            try {
-                for (const v of session.sessionDAG.views) {
-                    if (v.name && v.name !== 'dataset' && v.whereClause) {
-                        await window.duckdbEngine.createCohortView(v.name, v.parent || 'dataset', v.whereClause, v.referencedColumns || []);
-                    }
-                }
-                if (session.sessionDAG.activeViewName) {
-                    window.duckdbEngine.switchActiveView(session.sessionDAG.activeViewName);
-                }
-            } catch (err) {
-                console.warn('Error restoring virtual views into DuckDB-Wasm:', err);
-            }
-        })();
-    }
 
     // Restore LineUp
     if (tools.lineup && tools.lineup.dump && typeof restoreLineup === 'function') {
@@ -227,7 +210,7 @@ export function restoreSessionState(session, { managers = {}, restoreLineup, act
     // Switch to active view
     if (session.activeView && typeof activateView === 'function') {
         try {
-            activateView(session.activeView);
+            await activateView(session.activeView);
         } catch (e) {
             console.warn('Error activating view:', e);
         }

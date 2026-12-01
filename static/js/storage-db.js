@@ -1,18 +1,17 @@
 /**
  * Lightweight IndexedDB wrapper for DataViz Studio & Insight Canvas workspace persistence.
- * Database: dataviz_storage_v1 (version 1)
+ * Database: dataviz_storage_v1 (version 2)
  * Object stores:
- *   - chat_history: { sessionId, history, updatedAt } (keyPath: sessionId)
- *   - sessions: { id, ...sessionData, updatedAt } (keyPath: id)
+ *   - chat_history: { sessionId, title, history, updatedAt } (keyPath: sessionId)
  */
 
 export const DB_NAME = 'dataviz_storage_v1';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 export const CHAT_HISTORY_STORE = 'chat_history';
-export const SESSIONS_STORE = 'sessions';
 export const LEGACY_CHAT_STORAGE_KEY = 'ai_agent_chat_history_v1';
 
 let dbInstance = null;
+let pendingOpenPromise = null;
 
 /**
  * Opens or returns cached IndexedDB database instance.
@@ -22,8 +21,11 @@ export function openDB() {
     if (dbInstance) {
         return Promise.resolve(dbInstance);
     }
+    if (pendingOpenPromise) {
+        return pendingOpenPromise;
+    }
 
-    return new Promise((resolve, reject) => {
+    pendingOpenPromise = new Promise((resolve, reject) => {
         const idb = typeof indexedDB !== 'undefined'
             ? indexedDB
             : (typeof window !== 'undefined' ? window.indexedDB : null);
@@ -33,19 +35,45 @@ export function openDB() {
             return;
         }
 
-        const request = idb.open(DB_NAME, DB_VERSION);
+        let blockedTimer = null;
+        const clearBlockedTimer = () => {
+            if (blockedTimer) {
+                clearTimeout(blockedTimer);
+                blockedTimer = null;
+            }
+        };
+
+        let request;
+        try {
+            request = idb.open(DB_NAME, DB_VERSION);
+        } catch (err) {
+            if (err?.name === 'VersionError' && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('dataviz:storage-version-error'));
+            }
+            reject(err);
+            return;
+        }
 
         request.onupgradeneeded = (event) => {
             const db = event.target.result;
             if (!db.objectStoreNames.contains(CHAT_HISTORY_STORE)) {
                 db.createObjectStore(CHAT_HISTORY_STORE, { keyPath: 'sessionId' });
             }
-            if (!db.objectStoreNames.contains(SESSIONS_STORE)) {
-                db.createObjectStore(SESSIONS_STORE, { keyPath: 'id' });
+            // Drop legacy unused sessions store on v2 upgrade while preserving chat_history
+            if (db.objectStoreNames.contains('sessions') && typeof db.deleteObjectStore === 'function') {
+                db.deleteObjectStore('sessions');
             }
         };
 
+        request.onblocked = () => {
+            clearBlockedTimer();
+            blockedTimer = setTimeout(() => {
+                reject(new Error('IndexedDB upgrade blocked by another open tab.'));
+            }, 3000);
+        };
+
         request.onsuccess = () => {
+            clearBlockedTimer();
             dbInstance = request.result;
             dbInstance.onversionchange = () => {
                 dbInstance.close();
@@ -58,9 +86,18 @@ export function openDB() {
         };
 
         request.onerror = () => {
-            reject(request.error);
+            clearBlockedTimer();
+            const err = request.error;
+            if (err?.name === 'VersionError' && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                window.dispatchEvent(new CustomEvent('dataviz:storage-version-error'));
+            }
+            reject(err);
         };
+    }).finally(() => {
+        pendingOpenPromise = null;
     });
+
+    return pendingOpenPromise;
 }
 
 /**
@@ -178,57 +215,6 @@ export async function deleteChatHistory(sessionId) {
     return true;
 }
 
-/**
- * Saves a workspace session record.
- * @param {Object} sessionRecord
- * @returns {Promise<string>} - The saved session ID
- */
-export async function saveSession(sessionRecord) {
-    if (!sessionRecord || typeof sessionRecord !== 'object') {
-        throw new Error('sessionRecord must be a valid object');
-    }
-
-    const record = { ...sessionRecord };
-    if (!record.id) {
-        record.id = record.sessionId || `session_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    }
-    record.updatedAt = record.updatedAt || Date.now();
-
-    await performStoreRequest(SESSIONS_STORE, 'readwrite', store => store.put(record));
-    return record.id;
-}
-
-/**
- * Retrieves a session record by sessionId.
- * @param {string} sessionId
- * @returns {Promise<Object|null>}
- */
-export async function getSession(sessionId) {
-    if (!sessionId) return null;
-    const record = await performStoreRequest(SESSIONS_STORE, 'readonly', store => store.get(sessionId));
-    return record || null;
-}
-
-/**
- * Lists all session records.
- * @returns {Promise<Array>}
- */
-export async function listSessions() {
-    const records = await performStoreRequest(SESSIONS_STORE, 'readonly', store => store.getAll());
-    return records || [];
-}
-
-/**
- * Deletes a session record by sessionId.
- * @param {string} sessionId
- * @returns {Promise<boolean>}
- */
-export async function deleteSession(sessionId) {
-    if (!sessionId) return false;
-    await performStoreRequest(SESSIONS_STORE, 'readwrite', store => store.delete(sessionId));
-    return true;
-}
-
 let isMigrating = false;
 
 /**
@@ -275,6 +261,7 @@ export async function migrateLegacyChatHistory() {
  * Closes the active database connection if open (useful for teardown or test suites).
  */
 export function closeDB() {
+    pendingOpenPromise = null;
     if (dbInstance) {
         dbInstance.close();
         dbInstance = null;

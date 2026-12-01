@@ -6,7 +6,7 @@
 
 import { aggregateValues, detectType, aggregateFlows } from './data-transform.js';
 import { formatSankeySyntax } from './spec-formatter.js';
-import { exportSvg, extractStandaloneSvg, bindCollapsibleSidebar, populateColumnSelects, CHART_CATEGORICAL } from './studio-utils.js';
+import { exportSvg, extractStandaloneSvg, bindSidebarToggle, populateColumnSelects, CHART_CATEGORICAL } from './studio-utils.js';
 
 export { CHART_CATEGORICAL };
 export const CHART_SINGLE = '#0072B2';
@@ -33,7 +33,6 @@ export class SankeyManager {
         // DOM Elements
         this.sidebar = document.getElementById('sankey-sidebar');
         this.collapseBtn = document.getElementById('sankey-collapse-btn');
-        this.expandBtn = document.getElementById('sankey-expand-btn');
         this.formatBtn = document.getElementById('sankey-format-btn');
         this.textEditor = document.getElementById('sankey-text-editor');
         this.sourceCol = document.getElementById('sankey-source-col');
@@ -54,23 +53,20 @@ export class SankeyManager {
         this.exportSvgBtn = document.getElementById('sankey-export-svg-btn');
         this.controlsSidebar = document.getElementById('sankey-controls-sidebar');
         this.controlsCollapseBtn = document.getElementById('sankey-controls-collapse-btn');
-        this.controlsExpandBtn = document.getElementById('sankey-controls-expand-btn');
         this.svg = d3.select('#sankey-svg');
         this.resizeTimeout = null;
         this.getDatasetName = options.getDatasetName || null;
     }
 
     init() {
-        this.leftSidebarToggle = bindCollapsibleSidebar({
+        this.leftSidebarToggle = bindSidebarToggle({
             sidebar: this.sidebar,
             collapseBtn: this.collapseBtn,
-            expandBtn: this.expandBtn,
             storageKey: 'sankey_sidebar_collapsed'
         });
-        this.controlsSidebarToggle = bindCollapsibleSidebar({
+        this.controlsSidebarToggle = bindSidebarToggle({
             sidebar: this.controlsSidebar,
             collapseBtn: this.controlsCollapseBtn,
-            expandBtn: this.controlsExpandBtn,
             storageKey: 'sankey_controls_collapsed'
         });
         if (window.innerWidth < 900) {
@@ -627,7 +623,7 @@ export class SankeyManager {
                     detail: {
                         type: 'sankey',
                         title: 'Sankey Flow Diagram',
-                        payload: { svgString },
+                        payload: { svgString, state: this.exportState() },
                         source: { origin: 'sankey', datasetName: currentDatasetName, timestamp: Date.now() }
                     }
                 }));

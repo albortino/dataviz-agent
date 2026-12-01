@@ -5,15 +5,8 @@
  * drag-and-drop card positioning, isolated visual rendering, and state persistence.
  */
 
-function escapeHtml(str) {
-    if (!str) return '';
-    return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
-}
+import { escapeHtml } from './studio-utils.js';
+import { validateCardColumns } from './deep-link.js';
 
 function formatTimestamp(ts) {
     if (!ts) return '';
@@ -30,121 +23,21 @@ function getViewLinkTargetLabel(card) {
     return 'Table';
 }
 
-function extractViewLinkChips(payload) {
-    if (!payload || typeof payload !== 'object') return [];
-    const chips = [];
-
-    if (Array.isArray(payload.chips)) {
-        for (const item of payload.chips) {
-            const text = typeof item === 'string' ? item : (item?.label || item?.text || item?.name || '');
-            if (text) chips.push(String(text));
-        }
-    }
-
-    if (Array.isArray(payload.filters)) {
-        for (const f of payload.filters) {
-            if (typeof f === 'string') {
-                if (f) chips.push(f);
-            } else if (f && typeof f === 'object') {
-                const col = f.column || f.field || f.name;
-                const op = f.op || f.operator || '=';
-                const val = f.value ?? f.values;
-                if (col && val !== undefined) chips.push(`${col} ${op} ${Array.isArray(val) ? val.join(', ') : val}`);
-                else if (col) chips.push(String(col));
-            }
-        }
-    } else if (payload.filters && typeof payload.filters === 'object') {
-        for (const [k, v] of Object.entries(payload.filters)) {
-            if (v !== undefined && v !== null && v !== '') chips.push(`${k}: ${Array.isArray(v) ? v.join(', ') : v}`);
-        }
-    }
-
-    const encodings = payload.encodings || payload.encoding;
-    if (Array.isArray(encodings)) {
-        for (const enc of encodings) {
-            if (enc) chips.push(typeof enc === 'string' ? enc : (enc.field || enc.column || enc.name || ''));
-        }
-    } else if (encodings && typeof encodings === 'object') {
-        for (const [channel, val] of Object.entries(encodings)) {
-            const field = typeof val === 'string' ? val : (val?.field || val?.column || val?.name || '');
-            if (field) chips.push(`${channel}: ${field}`);
-        }
-    }
-
-    if (payload.sort) {
-        if (typeof payload.sort === 'string') {
-            chips.push(`sort: ${payload.sort}`);
-        } else if (typeof payload.sort === 'object') {
-            const col = payload.sort.column || payload.sort.field;
-            if (col) chips.push(`sort: ${col}${payload.sort.asc === false ? ' desc' : ''}`);
-        }
-    }
-
-    if (chips.length === 0 && payload.intent && typeof payload.intent === 'object') {
-        for (const ch of ['x', 'y', 'color', 'size']) {
-            if (typeof payload.intent[ch] === 'string' && payload.intent[ch]) {
-                chips.push(`${ch}: ${payload.intent[ch]}`);
-            }
-        }
-        if (Array.isArray(payload.intent.filters)) {
-            for (const f of payload.intent.filters) {
-                const col = typeof f === 'string' ? f : (f?.column || f?.field);
-                if (col) chips.push(`filter: ${col}`);
-            }
-        }
-    }
-
-    if (chips.length === 0 && Array.isArray(payload.columns)) {
-        for (const col of payload.columns) {
-            if (col) chips.push(String(col));
-        }
-    }
-
-    return chips.filter(Boolean);
-}
-
-function defaultValidateViewLinkColumns(card, liveColumns) {
-    if (!liveColumns) return [];
-    const liveSet = new Set(Array.from(liveColumns, c => String(c)));
-    const payload = card?.payload || {};
-    const referenced = new Set();
-
-    const addRef = (col) => {
-        if (typeof col === 'string' && col.trim()) referenced.add(col.trim());
-    };
-
-    if (Array.isArray(payload.requiredColumns)) payload.requiredColumns.forEach(addRef);
-    if (Array.isArray(payload.columns)) payload.columns.forEach(addRef);
-    if (Array.isArray(payload.filters)) {
-        payload.filters.forEach(f => addRef(typeof f === 'string' ? f : (f?.column || f?.field || f?.name)));
-    } else if (payload.filters && typeof payload.filters === 'object') {
-        Object.keys(payload.filters).forEach(addRef);
-    }
-
-    const encodings = payload.encodings || payload.encoding;
-    if (encodings && typeof encodings === 'object' && !Array.isArray(encodings)) {
-        Object.values(encodings).forEach(v => addRef(typeof v === 'string' ? v : (v?.field || v?.column || v?.name)));
-    }
-    if (payload.sort && typeof payload.sort === 'object') {
-        addRef(payload.sort.column || payload.sort.field);
-    }
-
-    return Array.from(referenced).filter(col => !liveSet.has(col));
-}
-
 export class CanvasManager {
     constructor(options = {}) {
-        const { container, onOpenVega, onOpenMermaid, onOpenSankey, onOpenViewLink } = options;
+        const { container, getData, onOpenVega, onOpenMermaid, onOpenSankey, onOpenViewLink, onToast } = options;
         this.container = container;
         this.world = container ? container.querySelector('#canvas-world') : null;
         this.dock = container ? container.querySelector('#canvas-control-dock') : null;
         this.zoomLevelEl = container ? container.querySelector('#canvas-zoom-level') : null;
         this.cardCountEl = document.getElementById('canvas-card-count');
 
+        this.getData = typeof getData === 'function' ? getData : (() => []);
         this.onOpenVega = onOpenVega;
         this.onOpenMermaid = onOpenMermaid;
         this.onOpenSankey = onOpenSankey;
         this.onOpenViewLink = onOpenViewLink || null;
+        this.onToast = typeof onToast === 'function' ? onToast : null;
 
         this.cards = new Map();
         this.currentScale = 1.0;
@@ -398,6 +291,7 @@ export class CanvasManager {
             text: 'Text'
         };
         const isViewLink = card.type === 'view-link';
+        const hasColumnDeps = isViewLink || card.type === 'vega' || card.type === 'sankey';
         const viewLinkTarget = isViewLink ? getViewLinkTargetLabel(card) : '';
         const badgeLabel = isViewLink ? viewLinkTarget : (typeLabels[card.type] || card.type.toUpperCase());
         const badgeClass = isViewLink
@@ -422,7 +316,8 @@ export class CanvasManager {
                 badgeEl.style.background = viewLinkTarget === 'Explorer' ? 'var(--badge-mermaid-bg, #f5f3ff)' : 'var(--c-primary-soft)';
                 badgeEl.style.color = viewLinkTarget === 'Explorer' ? 'var(--badge-mermaid, #7c3aed)' : 'var(--c-primary)';
             }
-
+        }
+        if (hasColumnDeps) {
             const staleBadge = document.createElement('span');
             staleBadge.className = 'canvas-card-stale-badge hidden';
             staleBadge.style.color = 'var(--c-warn)';
@@ -450,7 +345,7 @@ export class CanvasManager {
             } else {
                 header.appendChild(staleBadge);
             }
-            this.updateViewLinkStaleBadge(card, header);
+            this.updateCardStaleBadge(card, header);
         }
         // Title editing
         const titleSpan = header.querySelector('.canvas-card-title');
@@ -644,16 +539,22 @@ export class CanvasManager {
 
         switch (card.type) {
             case 'vega': {
-                if (typeof window !== 'undefined' && window.vegaEmbed && card.payload?.spec) {
-                    window.vegaEmbed(cardBody, card.payload.spec, {
+                const rawSpec = card.payload?.spec;
+                const activeData = typeof this.getData === 'function' ? this.getData() : [];
+                const hasInline = Array.isArray(rawSpec?.data?.values) && rawSpec.data.values.length > 0;
+                const specForEmbed = (!hasInline && rawSpec && activeData.length > 0)
+                    ? { ...rawSpec, data: { ...(rawSpec.data || {}), values: activeData } }
+                    : rawSpec;
+                if (typeof window !== 'undefined' && window.vegaEmbed && specForEmbed) {
+                    window.vegaEmbed(cardBody, specForEmbed, {
                         actions: false,
                         renderer: 'svg'
                     }).catch(err => {
                         console.error('Vega mount error in Canvas card:', err);
                         cardBody.innerHTML = `<div class="canvas-card-error"><i class="fa-solid fa-triangle-exclamation"></i> Vega render error</div>`;
                     });
-                } else if (card.payload?.spec) {
-                    cardBody.innerHTML = `<pre class="canvas-spec-dump">${escapeHtml(JSON.stringify(card.payload.spec, null, 2))}</pre>`;
+                } else if (rawSpec) {
+                    cardBody.innerHTML = `<pre class="canvas-spec-dump">${escapeHtml(JSON.stringify(rawSpec, null, 2))}</pre>`;
                 }
                 break;
             }
@@ -706,7 +607,10 @@ export class CanvasManager {
             case 'view-link': {
                 const targetLabel = getViewLinkTargetLabel(card);
                 const desc = card.payload?.description || card.payload?.summary || card.payload?.subtitle || '';
-                const chips = extractViewLinkChips(card.payload);
+                const chips = (Array.isArray(card.payload?.chips) ? card.payload.chips : [])
+                    .map(c => (typeof c === 'string' ? c : (c?.label || c?.text || c?.column || c?.name || '')))
+                    .filter(Boolean)
+                    .map(String);
                 const previewRows = Array.isArray(card.payload?.previewRows) ? card.payload.previewRows.slice(0, 5) : [];
 
                 const wrapper = document.createElement('div');
@@ -890,7 +794,7 @@ export class CanvasManager {
             if (handle.setPointerCapture && e.pointerId !== undefined) {
                 try {
                     handle.setPointerCapture(e.pointerId);
-                } catch (_) {}
+                } catch (_) { }
             }
 
             startClientX = e.clientX || 0;
@@ -922,7 +826,7 @@ export class CanvasManager {
             if (handle.releasePointerCapture && e.pointerId !== undefined) {
                 try {
                     handle.releasePointerCapture(e.pointerId);
-                } catch (_) {}
+                } catch (_) { }
             }
             cardEl.classList.remove('is-dragging');
         };
@@ -959,13 +863,13 @@ export class CanvasManager {
 
         const handles = [
             { dir: 'tl', className: 'resize-corner-tl', cursor: 'nwse-resize' },
-            { dir: 't',  className: 'resize-edge-t',    cursor: 'ns-resize' },
+            { dir: 't', className: 'resize-edge-t', cursor: 'ns-resize' },
             { dir: 'tr', className: 'resize-corner-tr', cursor: 'nesw-resize' },
-            { dir: 'r',  className: 'resize-edge-r',    cursor: 'ew-resize' },
+            { dir: 'r', className: 'resize-edge-r', cursor: 'ew-resize' },
             { dir: 'br', className: 'resize-corner-br', cursor: 'nwse-resize' },
-            { dir: 'b',  className: 'resize-edge-b',    cursor: 'ns-resize' },
+            { dir: 'b', className: 'resize-edge-b', cursor: 'ns-resize' },
             { dir: 'bl', className: 'resize-corner-bl', cursor: 'nesw-resize' },
-            { dir: 'l',  className: 'resize-edge-l',    cursor: 'ew-resize' }
+            { dir: 'l', className: 'resize-edge-l', cursor: 'ew-resize' }
         ];
 
         handles.forEach(({ dir, className, cursor }) => {
@@ -1033,7 +937,7 @@ export class CanvasManager {
                 if (handleEl.releasePointerCapture && e && e.pointerId !== undefined) {
                     try {
                         handleEl.releasePointerCapture(e.pointerId);
-                    } catch (_) {}
+                    } catch (_) { }
                 }
 
                 cardEl.classList.remove('is-resizing');
@@ -1058,7 +962,7 @@ export class CanvasManager {
                 if (handleEl.setPointerCapture && e.pointerId !== undefined) {
                     try {
                         handleEl.setPointerCapture(e.pointerId);
-                    } catch (_) {}
+                    } catch (_) { }
                 }
 
                 startClientX = e.clientX !== undefined ? e.clientX : 0;
@@ -1122,8 +1026,15 @@ export class CanvasManager {
         }
     }
 
-    updateViewLinkStaleBadge(card, rootEl = card?.el) {
-        if (!card || card.type !== 'view-link' || !rootEl) return;
+    rerenderCard(card) {
+        if (!card?.el) return;
+        const bodyEl = card.el.querySelector('.canvas-card-body');
+        if (bodyEl) this.mountCardBody(card, bodyEl);
+        this.updateCardStaleBadge(card, card.el);
+    }
+
+    updateCardStaleBadge(card, rootEl = card?.el) {
+        if (!card || !['view-link', 'vega', 'sankey'].includes(card.type) || !rootEl) return;
         const badgeEl = rootEl.querySelector('.canvas-card-stale-badge');
         if (!badgeEl) return;
 
@@ -1150,18 +1061,26 @@ export class CanvasManager {
         }
     }
 
-    refreshViewLinkBadges(liveColumns, validateFn) {
+    updateViewLinkStaleBadge(card, rootEl = card?.el) {
+        this.updateCardStaleBadge(card, rootEl);
+    }
+
+    refreshCardBadges(liveColumns, validateFn = validateCardColumns) {
         for (const card of this.cards.values()) {
-            if (card.type !== 'view-link') continue;
+            if (!['view-link', 'vega', 'sankey'].includes(card.type)) continue;
             const rawResult = typeof validateFn === 'function'
                 ? validateFn(card, liveColumns)
-                : defaultValidateViewLinkColumns(card, liveColumns);
+                : validateCardColumns(card, liveColumns);
             const missingColumns = Array.isArray(rawResult)
                 ? rawResult
                 : (Array.isArray(rawResult?.missingColumns) ? rawResult.missingColumns : []);
             card.staleMissingColumns = missingColumns;
-            this.updateViewLinkStaleBadge(card);
+            this.updateCardStaleBadge(card);
         }
+    }
+
+    refreshViewLinkBadges(liveColumns, validateFn) {
+        this.refreshCardBadges(liveColumns, validateFn);
     }
 
     tidyGrid() {
@@ -1336,6 +1255,10 @@ export class CanvasManager {
     }
 
     showToast(message = 'Pinned to Canvas') {
+        if (this.onToast) {
+            this.onToast(message);
+            return;
+        }
         if (typeof document === 'undefined') return;
 
         let toast = document.getElementById('canvas-toast-msg');

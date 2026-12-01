@@ -1,12 +1,289 @@
 /**
  * LineUp Manager Module
  * Encapsulates LineUp.js initialization, responsive width scaling,
- * side panel adjustment, and lifecycle management.
+ * side panel adjustment, snapshot serialization, and lifecycle management.
  */
+
+const LINEUP_INTERNAL_COLS = new Set(['rank', 'selection', 'aggregate', 'actions', 'group']);
+
+function escapeRegExp(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function parseLineUpColDesc(desc) {
+    let raw = null;
+    if (typeof desc === 'string') {
+        raw = desc;
+    } else if (desc && typeof desc === 'object') {
+        raw = typeof desc.column === 'string' ? desc.column : (typeof desc.label === 'string' ? desc.label : null);
+    }
+    if (!raw) return null;
+    const atIdx = raw.indexOf('@');
+    if (atIdx !== -1) {
+        raw = raw.slice(atIdx + 1);
+    }
+    if (!raw || LINEUP_INTERNAL_COLS.has(raw) || raw.startsWith('_') || /^col\d+$/.test(raw)) {
+        return null;
+    }
+    return raw;
+}
+
+function buildLineUpIdMap(colList, map = new Map()) {
+    if (!Array.isArray(colList)) return map;
+    for (const col of colList) {
+        if (!col || typeof col !== 'object') continue;
+        const resolved = parseLineUpColDesc(col.column || col.desc);
+        if (typeof col.id === 'string' && col.id && resolved) {
+            map.set(col.id, resolved);
+        }
+        if (Array.isArray(col.children)) {
+            buildLineUpIdMap(col.children, map);
+        }
+    }
+    return map;
+}
+
+function resolveLineUpRef(ref, idMap) {
+    if (typeof ref === 'string') return idMap.get(ref) || parseLineUpColDesc(ref);
+    if (ref && typeof ref === 'object') {
+        return parseLineUpColDesc(ref.column || ref.desc)
+            || resolveLineUpRef(ref.col ?? ref.id, idMap);
+    }
+    return null;
+}
+
+function collectLineUpColumns(colList, out) {
+    if (!Array.isArray(colList)) return;
+    for (const col of colList) {
+        if (!col || typeof col !== 'object') continue;
+        const resolved = parseLineUpColDesc(col.column || col.desc);
+        if (resolved) out.add(resolved);
+        if (Array.isArray(col.children)) {
+            collectLineUpColumns(col.children, out);
+        }
+    }
+}
+
+/**
+ * Summarize active sorts, filters, and groupings from a LineUp dump into readable chips.
+ */
+export function summarizeLineupDump(dump, fallbackCols = []) {
+    const chips = [];
+    const rankings = Array.isArray(dump?.rankings) ? dump.rankings : (dump ? [dump] : []);
+    for (const ranking of rankings) {
+        if (!ranking || typeof ranking !== 'object') continue;
+        const idMap = buildLineUpIdMap(ranking.columns);
+        if (Array.isArray(ranking.sortCriteria)) {
+            for (const s of ranking.sortCriteria) {
+                const col = resolveLineUpRef(s, idMap);
+                if (col) chips.push(`Sort: ${col} ${s?.asc === false ? 'desc' : 'asc'}`);
+            }
+        }
+        if (Array.isArray(ranking.groupColumns)) {
+            for (const g of ranking.groupColumns) {
+                const col = resolveLineUpRef(g, idMap);
+                if (col) chips.push(`Group: ${col}`);
+            }
+        }
+        const cols = Array.isArray(ranking.columns) ? ranking.columns : [];
+        for (const c of cols) {
+            if (c && c.filter !== undefined && c.filter !== null && c.filter !== '') {
+                const col = resolveLineUpRef(c, idMap);
+                if (col) chips.push(`Filter: ${col}`);
+            }
+        }
+    }
+    const unique = [...new Set(chips)].slice(0, 5);
+    return unique.length > 0 ? unique : (Array.isArray(fallbackCols) ? fallbackCols.slice(0, 4) : []);
+}
+
+/**
+ * Extract unique dataset column names referenced by a LineUp snapshot or intent payload.
+ */
+export function extractLineupColumns(snapshotOrIntent) {
+    if (!snapshotOrIntent || typeof snapshotOrIntent !== 'object') return [];
+    const out = new Set();
+
+    const addFromActions = (actions) => {
+        if (!Array.isArray(actions)) return;
+        for (const a of actions) {
+            if (typeof a?.column === 'string' && a.column) out.add(a.column);
+        }
+    };
+
+    const addFromDump = (dump) => {
+        if (!dump || typeof dump !== 'object') return;
+        const rankings = Array.isArray(dump.rankings)
+            ? dump.rankings
+            : (Array.isArray(dump.dump?.rankings) ? dump.dump.rankings : null);
+        if (!rankings) return;
+        for (const ranking of rankings) {
+            if (!ranking || typeof ranking !== 'object') continue;
+            const idMap = buildLineUpIdMap(ranking.columns);
+            collectLineUpColumns(ranking.columns, out);
+            for (const criteria of [ranking.sortCriteria, ranking.groupCriteria, ranking.groupColumns]) {
+                if (!Array.isArray(criteria)) continue;
+                for (const item of criteria) {
+                    const col = resolveLineUpRef(item, idMap);
+                    if (col) out.add(col);
+                }
+            }
+        }
+    };
+
+    addFromActions(snapshotOrIntent.actions);
+    addFromActions(snapshotOrIntent.intent?.actions);
+    addFromDump(snapshotOrIntent);
+    addFromDump(snapshotOrIntent.snapshot);
+    addFromDump(snapshotOrIntent.state);
+    return [...out];
+}
+
+function rewriteLineUpDescString(val, oldName, newName) {
+    if (typeof val !== 'string') return val;
+    if (val === oldName) return newName;
+    const atIdx = val.indexOf('@');
+    if (atIdx !== -1 && val.slice(atIdx + 1) === oldName) {
+        return `${val.slice(0, atIdx + 1)}${newName}`;
+    }
+    return val;
+}
+
+/**
+ * Rewrite LineUp column references (intent actions, dumps, and chips) in place.
+ */
+export function rewriteLineupColumn(payload, oldName, newName) {
+    if (!payload || typeof payload !== 'object' || !oldName || !newName || oldName === newName) return false;
+    const tokenRe = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(oldName)}(?![A-Za-z0-9_])`, 'g');
+    let changed = false;
+
+    const rewriteActions = (actions) => {
+        if (!Array.isArray(actions)) return;
+        for (const a of actions) {
+            if (a && typeof a === 'object' && a.column === oldName) {
+                a.column = newName;
+                changed = true;
+            }
+        }
+    };
+
+    const rewriteCols = (colList) => {
+        if (!Array.isArray(colList)) return;
+        for (const col of colList) {
+            if (!col || typeof col !== 'object') continue;
+            for (const key of ['column', 'label']) {
+                if (typeof col[key] === 'string') {
+                    const next = rewriteLineUpDescString(col[key], oldName, newName);
+                    if (next !== col[key]) {
+                        col[key] = next;
+                        changed = true;
+                    }
+                }
+            }
+            if (typeof col.desc === 'string') {
+                const next = rewriteLineUpDescString(col.desc, oldName, newName);
+                if (next !== col.desc) {
+                    col.desc = next;
+                    changed = true;
+                }
+            } else if (col.desc && typeof col.desc === 'object') {
+                for (const key of ['column', 'label']) {
+                    if (typeof col.desc[key] === 'string') {
+                        const next = rewriteLineUpDescString(col.desc[key], oldName, newName);
+                        if (next !== col.desc[key]) {
+                            col.desc[key] = next;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if (Array.isArray(col.children)) rewriteCols(col.children);
+        }
+    };
+
+    const rewriteDump = (dump) => {
+        if (!dump || typeof dump !== 'object') return;
+        const rankings = Array.isArray(dump.rankings)
+            ? dump.rankings
+            : (Array.isArray(dump.dump?.rankings) ? dump.dump.rankings : null);
+        if (!rankings) return;
+        for (const ranking of rankings) {
+            if (!ranking || typeof ranking !== 'object') continue;
+            rewriteCols(ranking.columns);
+            for (const listKey of ['sortCriteria', 'groupCriteria', 'groupColumns']) {
+                const list = ranking[listKey];
+                if (!Array.isArray(list)) continue;
+                ranking[listKey] = list.map(item => {
+                    if (typeof item === 'string') {
+                        const next = rewriteLineUpDescString(item, oldName, newName);
+                        if (next !== item) changed = true;
+                        return next;
+                    }
+                    if (item && typeof item === 'object') {
+                        for (const key of ['column', 'col']) {
+                            if (typeof item[key] === 'string') {
+                                const next = rewriteLineUpDescString(item[key], oldName, newName);
+                                if (next !== item[key]) {
+                                    item[key] = next;
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if (typeof item.desc === 'string') {
+                            const next = rewriteLineUpDescString(item.desc, oldName, newName);
+                            if (next !== item.desc) {
+                                item.desc = next;
+                                changed = true;
+                            }
+                        }
+                    }
+                    return item;
+                });
+            }
+        }
+    };
+
+    rewriteActions(payload.actions);
+    rewriteActions(payload.intent?.actions);
+    rewriteDump(payload);
+    rewriteDump(payload.snapshot);
+    rewriteDump(payload.state);
+
+    if (Array.isArray(payload.chips)) {
+        payload.chips = payload.chips.map(chip => {
+            if (typeof chip === 'string') {
+                const next = chip === oldName ? newName : chip.replace(tokenRe, newName);
+                if (next !== chip) changed = true;
+                return next;
+            }
+            if (chip && typeof chip === 'object') {
+                let chipChanged = false;
+                const copy = { ...chip };
+                if (copy.column === oldName) {
+                    copy.column = newName;
+                    chipChanged = true;
+                }
+                if (typeof copy.label === 'string') {
+                    const nextLabel = copy.label.replace(tokenRe, newName);
+                    if (nextLabel !== copy.label) {
+                        copy.label = nextLabel;
+                        chipChanged = true;
+                    }
+                }
+                if (chipChanged) changed = true;
+                return copy;
+            }
+            return chip;
+        });
+    }
+
+    return changed;
+}
 
 export class LineUpManager {
     constructor(options = {}) {
         this.getData = options.getData || (() => []);
+        this.getDatasetName = options.getDatasetName || null;
         this.root = typeof document !== 'undefined' ? document.getElementById('lineup-root') : null;
         this.container = typeof document !== 'undefined' ? document.getElementById('lineup-container') : null;
         this.instance = null;

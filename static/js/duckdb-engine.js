@@ -5,6 +5,13 @@
  * entirely in a background WebAssembly Web Worker.
  */
 
+import { isInternalColumn } from './studio-utils.js';
+
+/** Wrap an identifier in ANSI double quotes, escaping embedded double quotes. */
+export function quoteIdent(ident) {
+    return `"${String(ident).replace(/"/g, '""')}"`;
+}
+
 export function tableToObjects(table, limit = null) {
     if (!table) return [];
     const numRows = table.numRows || 0;
@@ -97,8 +104,6 @@ export class DuckDBEngine {
         this.initPromise = null;
         this.hasTable = false;
         this.tableName = 'dataset';
-        this.activeViewName = 'dataset';
-        this.viewRegistry = new Map();
         this.isInitializing = false;
         this.lastFileName = null;
     }
@@ -230,12 +235,11 @@ export class DuckDBEngine {
     }
 
     /**
-     * Get dataset schema (column names and types) for active view or specified view
+     * Get dataset schema (column names and types) for the active table
      */
-    async getSchema(viewName = null) {
+    async getSchema() {
         if (!this.isReady()) return [];
-        const target = viewName || this.activeViewName || this.tableName;
-        const table = await this.conn.query(`PRAGMA table_info('${target}');`);
+        const table = await this.conn.query(`PRAGMA table_info('${this.tableName}');`);
         return tableToObjects(table).map(col => ({
             name: col.name,
             type: col.type
@@ -243,124 +247,12 @@ export class DuckDBEngine {
     }
 
     /**
-     * Get row count for active view or specified view
+     * Get row count for the active table
      */
-    async getRowCount(viewName = null) {
+    async getRowCount() {
         if (!this.isReady()) return 0;
-        const target = viewName || this.activeViewName || this.tableName;
-        const res = await this.conn.query(`SELECT COUNT(*) as cnt FROM ${target};`);
+        const res = await this.conn.query(`SELECT COUNT(*) as cnt FROM ${quoteIdent(this.tableName)};`);
         return Number(res.getChild('cnt')?.get(0) || 0);
-    }
-
-    /**
-     * Create zero-memory virtual SQL view DAG node for session branching
-     */
-    async createCohortView(cohortName, parentView = null, whereClause = '1=1', referencedColumns = []) {
-        if (!this.conn) await this.init();
-        const parent = parentView || this.activeViewName || this.tableName;
-        const sql = `CREATE OR REPLACE VIEW ${cohortName} AS SELECT * FROM ${parent} WHERE ${whereClause};`;
-        await this.conn.query(sql);
-
-        const countRes = await this.conn.query(`SELECT COUNT(*) as cnt FROM ${cohortName};`);
-        const count = Number(countRes.getChild('cnt')?.get(0) || 0);
-
-        this.viewRegistry.set(cohortName, {
-            name: cohortName,
-            parent,
-            whereClause,
-            referencedColumns: Array.isArray(referencedColumns) ? referencedColumns : [],
-            rowCount: count,
-            createdAt: new Date().toISOString(),
-            isStale: false
-        });
-
-        console.info(`[DuckDB-Wasm] Created virtual view DAG node '${cohortName}' (${count} rows) from parent '${parent}'.`);
-        return { name: cohortName, parent, rowCount: count };
-    }
-
-    /**
-     * Switch active working view and notify listeners
-     */
-    switchActiveView(viewName) {
-        if (viewName !== this.tableName && !this.viewRegistry.has(viewName)) {
-            throw new Error(`View '${viewName}' does not exist in registry`);
-        }
-        this.activeViewName = viewName;
-        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-            window.dispatchEvent(new CustomEvent('session:view-changed', {
-                detail: { activeViewName: viewName, viewMeta: this.viewRegistry.get(viewName) || { name: viewName } }
-            }));
-        }
-        return this.activeViewName;
-    }
-
-    /**
-     * Trace schema lineage path back to root table
-     */
-    getSchemaLineage(viewName = null) {
-        const target = viewName || this.activeViewName || this.tableName;
-        const lineage = [];
-        let curr = target;
-
-        while (curr) {
-            const meta = this.viewRegistry.get(curr);
-            if (meta) {
-                lineage.unshift({
-                    name: meta.name,
-                    parent: meta.parent,
-                    whereClause: meta.whereClause,
-                    rowCount: meta.rowCount,
-                    referencedColumns: meta.referencedColumns,
-                    isStale: meta.isStale
-                });
-                curr = meta.parent;
-            } else {
-                lineage.unshift({ name: curr, parent: null, isRoot: true });
-                break;
-            }
-        }
-        return lineage;
-    }
-
-    /**
-     * Pre-flight column modification check: flags downstream views referencing the modified/dropped column
-     */
-    validateColumnModification(columnName) {
-        const affectedViews = [];
-        const lowerCol = String(columnName).toLowerCase();
-
-        for (const [viewName, meta] of this.viewRegistry.entries()) {
-            if (meta.referencedColumns && meta.referencedColumns.some(c => String(c).toLowerCase() === lowerCol)) {
-                meta.isStale = true;
-                affectedViews.push(viewName);
-            }
-        }
-
-        if (affectedViews.length > 0 && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-            window.dispatchEvent(new CustomEvent('session:views-stale-warning', {
-                detail: { modifiedColumn: columnName, affectedViews }
-            }));
-        }
-
-        return affectedViews;
-    }
-
-    /**
-     * Export zero-copy Arrow RecordBatch / IPC buffer for WebGL vertex buffers or remote workers
-     */
-    async exportArrowIPCBuffer(columns = null, viewName = null) {
-        if (!this.conn) await this.init();
-        const target = viewName || this.activeViewName || this.tableName;
-        const selectCols = (Array.isArray(columns) && columns.length > 0)
-            ? columns.map(c => `"${c.replace(/"/g, '""')}"`).join(', ')
-            : '*';
-        const arrowTable = await this.conn.query(`SELECT ${selectCols} FROM ${target};`);
-
-        // If arrow table has toIPCStream or serialize, return binary array buffer
-        if (typeof arrowTable.toIPCStream === 'function') {
-            return arrowTable.toIPCStream();
-        }
-        return arrowTable;
     }
 
     /**
@@ -400,7 +292,7 @@ export class DuckDBEngine {
         const wasRenamed = resolvedName.toLowerCase() !== columnName.toLowerCase();
 
         try {
-            const testQuery = `SELECT *, TRY(${sanitizedExpr}) AS "${resolvedName}" FROM ${this.tableName} LIMIT 5;`;
+            const testQuery = `SELECT *, TRY(${sanitizedExpr}) AS ${quoteIdent(resolvedName)} FROM ${quoteIdent(this.tableName)} LIMIT 5;`;
             const table = await this.query(testQuery);
             const previewRows = tableToObjects(table);
             const field = table?.schema?.fields?.find(f => f.name === resolvedName);
@@ -434,7 +326,8 @@ export class DuckDBEngine {
     async addColumnExpression(columnName, sqlExpr) {
         if (!this.isReady()) throw new Error('DuckDB engine not initialized');
         const sanitizedExpr = sanitizeSqlDivision(sqlExpr);
-        const sql = `CREATE OR REPLACE TABLE ${this.tableName} AS SELECT *, ${sanitizedExpr} AS "${columnName}" FROM ${this.tableName};`;
+        const tableIdent = quoteIdent(this.tableName);
+        const sql = `CREATE OR REPLACE TABLE ${tableIdent} AS SELECT *, ${sanitizedExpr} AS ${quoteIdent(columnName)} FROM ${tableIdent};`;
         await this.query(sql);
         this.hasTable = true;
     }
@@ -449,7 +342,7 @@ export class DuckDBEngine {
         if (!valCol) {
             sqlVal = 'COUNT(*)';
         } else {
-            const safeVal = `"${valCol.replace(/"/g, '""')}"`;
+            const safeVal = quoteIdent(valCol);
             switch (aggFunc) {
                 case 'count':
                     sqlVal = 'COUNT(*)';
@@ -473,8 +366,8 @@ export class DuckDBEngine {
             }
         }
 
-        const safeSrc = `"${srcCol.replace(/"/g, '""')}"`;
-        const safeTgt = `"${tgtCol.replace(/"/g, '""')}"`;
+        const safeSrc = quoteIdent(srcCol);
+        const safeTgt = quoteIdent(tgtCol);
 
         const sql = `
             WITH ranked_flows AS (
@@ -483,7 +376,7 @@ export class DuckDBEngine {
                     ${safeTgt}::VARCHAR AS target,
                     COALESCE(${sqlVal}, 0) AS value,
                     ROW_NUMBER() OVER (ORDER BY COALESCE(${sqlVal}, 0) DESC) as rnk
-                FROM ${this.tableName}
+                FROM ${quoteIdent(this.tableName)}
                 WHERE ${safeSrc} IS NOT NULL AND ${safeTgt} IS NOT NULL
                 GROUP BY 1, 2
             )
@@ -520,28 +413,42 @@ export class DuckDBEngine {
     }
 
     /**
-     * Compute statistics for a column in single-digit milliseconds
+     * Compute statistics for a single column (returns stats object) or list/null (returns column map)
      */
-    async getStatistics(col) {
+    async getStatistics(colOrCols = null) {
         if (!this.isReady()) return null;
-        const safeCol = `"${col.replace(/"/g, '""')}"`;
 
-        const sql = `
-            SELECT 
-                COUNT(*) as total_count,
-                COUNT(${safeCol}) as non_null_count,
-                COUNT(DISTINCT ${safeCol}) as unique_count,
-                TRY_CAST(AVG(TRY_CAST(${safeCol} AS DOUBLE)) AS DOUBLE) as mean_val,
-                TRY_CAST(STDDEV(TRY_CAST(${safeCol} AS DOUBLE)) AS DOUBLE) as std_val,
-                TRY_CAST(MIN(TRY_CAST(${safeCol} AS DOUBLE)) AS DOUBLE) as min_val,
-                TRY_CAST(MEDIAN(TRY_CAST(${safeCol} AS DOUBLE)) AS DOUBLE) as median_val,
-                TRY_CAST(MAX(TRY_CAST(${safeCol} AS DOUBLE)) AS DOUBLE) as max_val
-            FROM ${this.tableName};
-        `;
+        const queryColStats = async (col) => {
+            const safeCol = quoteIdent(col);
+            const sql = `
+                SELECT 
+                    COUNT(*) as total_count,
+                    COUNT(${safeCol}) as non_null_count,
+                    COUNT(DISTINCT ${safeCol}) as unique_count,
+                    TRY_CAST(AVG(TRY_CAST(${safeCol} AS DOUBLE)) AS DOUBLE) as mean_val,
+                    TRY_CAST(STDDEV(TRY_CAST(${safeCol} AS DOUBLE)) AS DOUBLE) as std_val,
+                    TRY_CAST(MIN(TRY_CAST(${safeCol} AS DOUBLE)) AS DOUBLE) as min_val,
+                    TRY_CAST(MEDIAN(TRY_CAST(${safeCol} AS DOUBLE)) AS DOUBLE) as median_val,
+                    TRY_CAST(MAX(TRY_CAST(${safeCol} AS DOUBLE)) AS DOUBLE) as max_val
+                FROM ${quoteIdent(this.tableName)};
+            `;
+            const table = await this.conn.query(sql);
+            return tableToObjects(table)[0];
+        };
 
-        const table = await this.conn.query(sql);
-        const res = tableToObjects(table)[0];
-        return res;
+        if (typeof colOrCols === 'string') {
+            return await queryColStats(colOrCols);
+        }
+
+        const targetCols = (Array.isArray(colOrCols) && colOrCols.length > 0)
+            ? colOrCols.filter(Boolean)
+            : (await this.getSchema()).map(c => c.name).filter(c => !isInternalColumn(c));
+
+        const results = {};
+        for (const col of targetCols) {
+            results[col] = await queryColStats(col);
+        }
+        return results;
     }
 
     /**
@@ -549,12 +456,12 @@ export class DuckDBEngine {
      */
     async calculateCorrelation(colA, colB) {
         if (!this.isReady()) return null;
-        const safeA = `"${colA.replace(/"/g, '""')}"`;
-        const safeB = `"${colB.replace(/"/g, '""')}"`;
+        const safeA = quoteIdent(colA);
+        const safeB = quoteIdent(colB);
 
         const sql = `
             SELECT CORR(TRY_CAST(${safeA} AS DOUBLE), TRY_CAST(${safeB} AS DOUBLE)) as corr
-            FROM ${this.tableName}
+            FROM ${quoteIdent(this.tableName)}
             WHERE ${safeA} IS NOT NULL AND ${safeB} IS NOT NULL;
         `;
 
@@ -569,12 +476,12 @@ export class DuckDBEngine {
     async executeSQL(sql, limit = 100) {
         if (!this.isReady()) throw new Error("DuckDB dataset table not ready.");
         const table = await this.conn.query(sql.trim());
-        const allRows = tableToObjects(table);
-        if (!allRows || allRows.length === 0) {
+        const rows = tableToObjects(table, limit);
+        const totalRows = table?.numRows ?? rows.length;
+        if (totalRows === 0 || rows.length === 0) {
             return "Query executed successfully. 0 rows returned.";
         }
-        const rows = allRows.slice(0, limit);
-        const note = allRows.length > limit ? `\n[Showing first ${limit} of ${allRows.length} rows]` : '';
+        const note = totalRows > limit ? `\n[Showing first ${limit} of ${totalRows} rows]` : '';
         return JSON.stringify(rows, null, 2) + note;
     }
 
@@ -588,14 +495,15 @@ export class DuckDBEngine {
             const rowCount = await this.getRowCount();
             if (rowCount === 0) return "Dataset is empty.";
 
+            const tableIdent = quoteIdent(this.tableName);
             const lines = [`DataHealthReport: ${rowCount} rows x ${schema.length} cols [DuckDB-Wasm 100% Data]`];
 
             // 1. Missingness across all columns
             const missingExpressions = schema.map(col => {
-                const safe = `"${col.name.replace(/"/g, '""')}"`;
-                return `SUM(CASE WHEN ${safe} IS NULL THEN 1 ELSE 0 END)::DOUBLE / COUNT(*)::DOUBLE as "miss_${col.name}"`;
+                const safe = quoteIdent(col.name);
+                return `SUM(CASE WHEN ${safe} IS NULL THEN 1 ELSE 0 END)::DOUBLE / COUNT(*)::DOUBLE as ${quoteIdent('miss_' + col.name)}`;
             }).join(', ');
-            const missRes = (await this.queryRows(`SELECT ${missingExpressions} FROM ${this.tableName};`))[0] || {};
+            const missRes = (await this.queryRows(`SELECT ${missingExpressions} FROM ${tableIdent};`))[0] || {};
 
             schema.forEach(col => {
                 const frac = missRes[`miss_${col.name}`] || 0;
@@ -609,7 +517,7 @@ export class DuckDBEngine {
             for (const col of schema) {
                 const typeStr = (col.type || '').toUpperCase();
                 const isNumeric = typeStr.includes('INT') || typeStr.includes('FLOAT') || typeStr.includes('DOUBLE') || typeStr.includes('DECIMAL') || typeStr.includes('REAL');
-                const safe = `"${col.name.replace(/"/g, '""')}"`;
+                const safe = quoteIdent(col.name);
 
                 if (isNumeric) {
                     const numSql = `
@@ -619,7 +527,7 @@ export class DuckDBEngine {
                             MEDIAN(TRY_CAST(${safe} AS DOUBLE)) as median_val,
                             STDDEV(TRY_CAST(${safe} AS DOUBLE)) as std_val,
                             SUM(CASE WHEN ${safe} = 0 THEN 1 ELSE 0 END)::DOUBLE / COUNT(*)::DOUBLE as zero_share
-                        FROM ${this.tableName}
+                        FROM ${tableIdent}
                         WHERE ${safe} IS NOT NULL;
                     `;
                     const stat = (await this.queryRows(numSql))[0] || {};
@@ -633,7 +541,7 @@ export class DuckDBEngine {
                         lines.push(`- numeric ${col.name}: ${extra.join('; ')}`);
                     }
                 } else {
-                    const catSql = `SELECT COUNT(DISTINCT ${safe}) as nunique FROM ${this.tableName} WHERE ${safe} IS NOT NULL;`;
+                    const catSql = `SELECT COUNT(DISTINCT ${safe}) as nunique FROM ${tableIdent} WHERE ${safe} IS NOT NULL;`;
                     const nunique = Number((await this.queryRows(catSql))[0]?.nunique || 0);
                     if (nunique > 50) {
                         lines.push(`- high-cardinality ${col.name}: k=${nunique}, avoid raw grouping`);
@@ -663,16 +571,17 @@ export class DuckDBEngine {
         try {
             const schema = await this.getSchema();
             const rowCount = await this.getRowCount();
+            const tableIdent = quoteIdent(this.tableName);
             const lines = [`=== DATASET OVERVIEW (${rowCount} rows × ${schema.length} columns) [DuckDB-Wasm 100% Data] ===`];
 
             // Columns and missingness
             lines.push("\n[COLUMNS & DATA TYPES]");
             const missingExpressions = schema.map(col => {
-                const safe = `"${col.name.replace(/"/g, '""')}"`;
-                return `COUNT(${safe}) as "non_null_${col.name}", SUM(CASE WHEN ${safe} IS NULL THEN 1 ELSE 0 END)::DOUBLE / COUNT(*)::DOUBLE as "pct_null_${col.name}"`;
+                const safe = quoteIdent(col.name);
+                return `COUNT(${safe}) as ${quoteIdent('non_null_' + col.name)}, SUM(CASE WHEN ${safe} IS NULL THEN 1 ELSE 0 END)::DOUBLE / COUNT(*)::DOUBLE as ${quoteIdent('pct_null_' + col.name)}`;
             }).join(', ');
 
-            const nullStats = (await this.queryRows(`SELECT ${missingExpressions} FROM ${this.tableName};`))[0] || {};
+            const nullStats = (await this.queryRows(`SELECT ${missingExpressions} FROM ${tableIdent};`))[0] || {};
             schema.forEach(col => {
                 const nonNull = nullStats[`non_null_${col.name}`] || 0;
                 const pctNull = (nullStats[`pct_null_${col.name}`] || 0) * 100;
@@ -689,7 +598,7 @@ export class DuckDBEngine {
             if (numericCols.length > 0) {
                 lines.push("\n[NUMERIC SUMMARY (100% of rows)]");
                 for (const col of numericCols) {
-                    const safe = `"${col.name.replace(/"/g, '""')}"`;
+                    const safe = quoteIdent(col.name);
                     const statSql = `
                         SELECT 
                             COUNT(${safe}) as count,
@@ -700,7 +609,7 @@ export class DuckDBEngine {
                             ROUND(MEDIAN(${safe})::DOUBLE, 2) as "50%",
                             ROUND(QUANTILE_CONT(${safe}, 0.75)::DOUBLE, 2) as "75%",
                             ROUND(MAX(${safe})::DOUBLE, 2) as max
-                        FROM ${this.tableName};
+                        FROM ${tableIdent};
                     `;
                     const s = (await this.queryRows(statSql))[0];
                     if (s) {
@@ -714,23 +623,23 @@ export class DuckDBEngine {
             if (catCols.length > 0) {
                 lines.push("\n[CATEGORICAL SUMMARY]");
                 for (const col of catCols.slice(0, 10)) {
-                    const safe = `"${col.name.replace(/"/g, '""')}"`;
+                    const safe = quoteIdent(col.name);
                     const topRows = await this.queryRows(`
                         SELECT ${safe} as val, COUNT(*) as cnt
-                        FROM ${this.tableName}
+                        FROM ${tableIdent}
                         WHERE ${safe} IS NOT NULL
                         GROUP BY 1
                         ORDER BY cnt DESC
                         LIMIT 3;
                     `);
-                    const nunique = Number((await this.queryRows(`SELECT COUNT(DISTINCT ${safe}) as cnt FROM ${this.tableName};`))[0]?.cnt || 0);
+                    const nunique = Number((await this.queryRows(`SELECT COUNT(DISTINCT ${safe}) as cnt FROM ${tableIdent};`))[0]?.cnt || 0);
                     const topStr = topRows.map(r => `${r.val}: ${r.cnt}`).join(', ');
                     lines.push(`- ${col.name} (k=${nunique} unique): top [${topStr}]`);
                 }
             }
 
             // Sample data preview
-            const sampleRows = await this.queryRows(`SELECT * FROM ${this.tableName} LIMIT 5;`);
+            const sampleRows = await this.queryRows(`SELECT * FROM ${tableIdent} LIMIT 5;`);
             lines.push("\n[SAMPLE DATA (first 5 rows)]");
             lines.push(JSON.stringify(sampleRows, null, 2));
 
@@ -746,7 +655,7 @@ export class DuckDBEngine {
     async clear() {
         if (this.conn && this.hasTable) {
             try {
-                await this.conn.query(`DROP TABLE IF EXISTS ${this.tableName};`);
+                await this.conn.query(`DROP TABLE IF EXISTS ${quoteIdent(this.tableName)};`);
             } catch (e) { }
             this.hasTable = false;
         }

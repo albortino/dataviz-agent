@@ -2,12 +2,285 @@
  * Graphic-Walker Manager Module
  * Embeds Tableau / Voyager-style automated visual data exploration
  * via @kanaries/graphic-walker with full drag-and-drop shelves,
- * data aggregations, and visual chart building.
+ * data aggregations, intent compilation, and snapshot helpers.
  */
+
+import { escapeHtml } from './studio-utils.js';
+
+const NUMERIC_SQL_TYPE_RE = /INT|FLOAT|DOUBLE|DECIMAL|NUMERIC|REAL|NUMBER|BIGINT|SMALLINT|TINYINT|HUGEINT/;
+const TEMPORAL_SQL_TYPE_RE = /DATE|TIME|TIMESTAMP/;
+const GW_SYNTHETIC_FIDS = new Set(['gw_count_fid', 'gw_mea_key_fid']);
+const GW_SHELF_KEYS = ['rows', 'columns', 'color', 'size', 'opacity', 'shape', 'theta', 'radius', 'details', 'text', 'filters'];
+
+function escapeRegExp(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function classifySchemaField(entry) {
+    const name = typeof entry === 'string' ? entry : entry?.name;
+    const rawType = typeof entry === 'string' ? '' : String(entry?.type || '').toUpperCase();
+    if (!name) return null;
+
+    if (NUMERIC_SQL_TYPE_RE.test(rawType) || rawType === 'NUMBER') {
+        return { fid: name, name, semanticType: 'quantitative', analyticType: 'measure', dataType: 'number' };
+    }
+    if (TEMPORAL_SQL_TYPE_RE.test(rawType) || rawType === 'DATETIME') {
+        return { fid: name, name, semanticType: 'temporal', analyticType: 'dimension', dataType: 'datetime' };
+    }
+    return { fid: name, name, semanticType: 'nominal', analyticType: 'dimension', dataType: 'string' };
+}
+
+function normalizeGeom(mark) {
+    if (!mark) return 'auto';
+    const m = String(mark).toLowerCase();
+    if (m === 'scatter' || m === 'circle') return 'point';
+    return m;
+}
+
+/**
+ * Compile a declarative Explorer intent against datasetSchema into a Graphic-Walker IChart[] spec.
+ */
+export function compileExplorerIntent(intent = {}, datasetSchema = []) {
+    const fields = (Array.isArray(datasetSchema) ? datasetSchema : [])
+        .map(classifySchemaField)
+        .filter(Boolean);
+    const fieldMap = new Map(fields.map(f => [f.name, f]));
+    const skipped = new Set();
+
+    const dimensions = fields.filter(f => f.analyticType === 'dimension').map(f => ({ ...f }));
+    const measures = fields.filter(f => f.analyticType === 'measure').map(f => ({ ...f }));
+
+    const aggName = intent?.aggregate === 'avg'
+        ? 'mean'
+        : (typeof intent?.aggregate === 'string' ? intent.aggregate : undefined);
+
+    const resolveShelf = (colName, applyAgg = false) => {
+        if (!colName) return [];
+        const base = fieldMap.get(colName);
+        if (!base) {
+            skipped.add(colName);
+            return [];
+        }
+        const item = { ...base };
+        if (applyAgg && aggName && item.analyticType === 'measure') {
+            item.aggName = aggName;
+        }
+        return [item];
+    };
+
+    const filters = [];
+    if (Array.isArray(intent?.filters)) {
+        for (const f of intent.filters) {
+            const colName = f?.column || f?.field;
+            if (!colName) continue;
+            const base = fieldMap.get(colName);
+            if (!base) {
+                skipped.add(colName);
+                continue;
+            }
+            const rule = f.rule || {
+                type: f.operator || f.op || 'one of',
+                value: f.values ?? (f.value !== undefined ? [f.value] : [])
+            };
+            filters.push({ ...base, rule });
+        }
+    }
+
+    const chart = {
+        visId: intent?.visId || 'vis-deep-link',
+        name: intent?.name || intent?.title || 'Explorer View',
+        encodings: {
+            dimensions,
+            measures,
+            rows: resolveShelf(intent?.y, true),
+            columns: resolveShelf(intent?.x, false),
+            color: resolveShelf(intent?.color, false),
+            size: resolveShelf(intent?.size, true),
+            filters
+        },
+        config: {
+            defaultAggregated: intent?.aggregate !== false,
+            geoms: [normalizeGeom(intent?.mark)],
+            coordSystem: intent?.coordSystem || 'generic'
+        }
+    };
+
+    return {
+        spec: [chart],
+        skippedColumns: [...skipped]
+    };
+}
+
+/**
+ * Summarize active Graphic-Walker chart mark and encodings into readable chips.
+ */
+export function summarizeExplorerState(state, fallbackCols = []) {
+    const rawSpec = state?.spec ?? state;
+    const charts = Array.isArray(rawSpec) ? rawSpec : (rawSpec && typeof rawSpec === 'object' ? [rawSpec] : []);
+    const chips = [];
+    for (const chart of charts) {
+        if (!chart || typeof chart !== 'object') continue;
+        const geom = Array.isArray(chart.config?.geoms) ? chart.config.geoms[0] : null;
+        if (geom && geom !== 'auto') chips.push(`Mark: ${geom}`);
+        const enc = chart.encodings || {};
+        const addShelf = (label, arr) => {
+            if (!Array.isArray(arr)) return;
+            for (const f of arr) {
+                const name = f?.name || f?.fid || (typeof f === 'string' ? f : '');
+                if (name && !String(name).startsWith('gw_')) chips.push(`${label}: ${name}`);
+            }
+        };
+        addShelf('X', enc.columns);
+        addShelf('Y', enc.rows);
+        addShelf('Color', enc.color);
+        if (Array.isArray(enc.filters)) {
+            for (const flt of enc.filters) {
+                const name = flt?.name || flt?.fid || flt?.column;
+                if (name) chips.push(`Filter: ${name}`);
+            }
+        }
+    }
+    const unique = [...new Set(chips)].slice(0, 6);
+    return unique.length > 0 ? unique : (Array.isArray(fallbackCols) ? fallbackCols.slice(0, 4) : []);
+}
+
+/**
+ * Extract unique dataset column names referenced by a Graphic-Walker spec, snapshot, or intent.
+ */
+export function extractExplorerColumns(snapshotOrIntent) {
+    if (!snapshotOrIntent || typeof snapshotOrIntent !== 'object') return [];
+    const out = new Set();
+
+    const addIntent = (intent) => {
+        if (!intent || typeof intent !== 'object') return;
+        for (const key of ['x', 'y', 'color', 'size']) {
+            if (typeof intent[key] === 'string' && intent[key]) out.add(intent[key]);
+        }
+        if (Array.isArray(intent.filters)) {
+            for (const f of intent.filters) {
+                const col = f?.column || f?.field;
+                if (typeof col === 'string' && col) out.add(col);
+            }
+        }
+    };
+
+    const addSpecs = (snap) => {
+        if (!snap || typeof snap !== 'object') return;
+        const gwSpecs = Array.isArray(snap)
+            ? snap
+            : (Array.isArray(snap.spec) ? snap.spec : (snap.encodings ? [snap] : null));
+        if (!gwSpecs) return;
+        for (const chart of gwSpecs) {
+            const enc = chart?.encodings;
+            if (!enc || typeof enc !== 'object') continue;
+            for (const shelf of GW_SHELF_KEYS) {
+                const entries = enc[shelf];
+                if (!Array.isArray(entries)) continue;
+                for (const entry of entries) {
+                    if (!entry || typeof entry !== 'object') continue;
+                    if (entry.fid && GW_SYNTHETIC_FIDS.has(entry.fid)) continue;
+                    const col = entry.name || entry.fid || entry.column || entry.field;
+                    if (typeof col === 'string' && col) out.add(col);
+                }
+            }
+        }
+    };
+
+    addIntent(snapshotOrIntent);
+    addIntent(snapshotOrIntent.intent);
+    addSpecs(snapshotOrIntent);
+    addSpecs(snapshotOrIntent.snapshot);
+    addSpecs(snapshotOrIntent.state);
+    return [...out];
+}
+
+/**
+ * Rewrite Graphic-Walker shelf/intent/chip column references in place.
+ */
+export function rewriteExplorerColumn(payload, oldName, newName) {
+    if (!payload || typeof payload !== 'object' || !oldName || !newName || oldName === newName) return false;
+    const tokenRe = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(oldName)}(?![A-Za-z0-9_])`, 'g');
+    let changed = false;
+
+    const rewriteIntent = (intent) => {
+        if (!intent || typeof intent !== 'object') return;
+        for (const key of ['x', 'y', 'color', 'size']) {
+            if (intent[key] === oldName) {
+                intent[key] = newName;
+                changed = true;
+            }
+        }
+        if (Array.isArray(intent.filters)) {
+            for (const f of intent.filters) {
+                if (!f || typeof f !== 'object') continue;
+                if (f.column === oldName) { f.column = newName; changed = true; }
+                if (f.field === oldName) { f.field = newName; changed = true; }
+            }
+        }
+    };
+
+    const rewriteSpecs = (snap) => {
+        if (!snap || typeof snap !== 'object') return;
+        const gwSpecs = Array.isArray(snap)
+            ? snap
+            : (Array.isArray(snap.spec) ? snap.spec : (snap.encodings ? [snap] : null));
+        if (!gwSpecs) return;
+        const allKeys = [...GW_SHELF_KEYS, 'dimensions', 'measures'];
+        for (const chart of gwSpecs) {
+            const enc = chart?.encodings;
+            if (!enc || typeof enc !== 'object') continue;
+            for (const shelf of allKeys) {
+                const entries = enc[shelf];
+                if (!Array.isArray(entries)) continue;
+                for (const entry of entries) {
+                    if (!entry || typeof entry !== 'object') continue;
+                    if (entry.fid && GW_SYNTHETIC_FIDS.has(entry.fid)) continue;
+                    for (const k of ['fid', 'name', 'column', 'field']) {
+                        if (entry[k] === oldName) {
+                            entry[k] = newName;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    rewriteIntent(payload);
+    rewriteIntent(payload.intent);
+    rewriteSpecs(payload);
+    rewriteSpecs(payload.snapshot);
+    rewriteSpecs(payload.state);
+
+    if (Array.isArray(payload.chips)) {
+        payload.chips = payload.chips.map(chip => {
+            if (typeof chip === 'string') {
+                const next = chip === oldName ? newName : chip.replace(tokenRe, newName);
+                if (next !== chip) changed = true;
+                return next;
+            }
+            if (chip && typeof chip === 'object') {
+                let chipChanged = false;
+                const copy = { ...chip };
+                if (copy.column === oldName) { copy.column = newName; chipChanged = true; }
+                if (typeof copy.label === 'string') {
+                    const nextLabel = copy.label.replace(tokenRe, newName);
+                    if (nextLabel !== copy.label) { copy.label = nextLabel; chipChanged = true; }
+                }
+                if (chipChanged) changed = true;
+                return copy;
+            }
+            return chip;
+        });
+    }
+
+    return changed;
+}
 
 export class GraphicWalkerManager {
     constructor(options = {}) {
         this.getData = options.getData || (() => []);
+        this.getDatasetName = options.getDatasetName || null;
         this.container = document.getElementById('graphic-walker-container');
         this.root = document.getElementById('graphic-walker-root');
         this.loadingEl = document.getElementById('graphic-walker-loading');
@@ -21,18 +294,7 @@ export class GraphicWalkerManager {
         this.pendingSpec = null;
     }
 
-    init() {
-        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-            window.addEventListener('session:view-changed', () => {
-                // Re-render with new session view if visible, or mark dirty
-                if (this.container && !this.container.classList.contains('hidden')) {
-                    this.render();
-                } else {
-                    this.hasRenderedData = false;
-                }
-            });
-        }
-    }
+    init() {}
 
     /**
      * Dynamically inject a script tag and wait for it to load
@@ -279,7 +541,7 @@ export class GraphicWalkerManager {
                 <div class="gw-error-container">
                     <i class="fa-solid fa-triangle-exclamation"></i>
                     <h3>Graphic-Walker Error</h3>
-                    <p>${message}</p>
+                    <p>${escapeHtml(message)}</p>
                 </div>
             `;
         }
@@ -319,6 +581,27 @@ export class GraphicWalkerManager {
             console.warn('Could not export Graphic-Walker spec:', e);
         }
         return this.pendingSpec ? { spec: this.pendingSpec } : null;
+    }
+
+    prepareSpecBeforeMount(spec) {
+        if (!spec || this.storeRef?.current) return false;
+        this.pendingSpec = spec;
+        return true;
+    }
+
+    restore(stateOrSpec, liveColumns = null) {
+        const spec = Array.isArray(stateOrSpec) ? stateOrSpec : stateOrSpec?.spec;
+        let skippedColumns = [];
+        if (spec && Array.isArray(liveColumns)) {
+            const liveSet = new Set(
+                liveColumns.map(c => (typeof c === 'string' ? c : c?.name)).filter(Boolean)
+            );
+            skippedColumns = extractExplorerColumns({ spec }).filter(col => !liveSet.has(col));
+        }
+        if (spec) {
+            this.importState({ spec });
+        }
+        return { skippedColumns };
     }
 
     importState(state) {

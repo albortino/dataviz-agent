@@ -124,7 +124,6 @@ export function computeStoryboardLayout(existingCards = [], storyPayload = {}) {
  */
 export class AutoExploreController {
     constructor(options = {}) {
-        this.stripEl = options.stripEl || (typeof document !== 'undefined' ? document.getElementById('auto-explore-strip') : null);
         this.statusPillEl = options.statusPillEl || (typeof document !== 'undefined' ? document.getElementById('auto-explore-status-pill') : null);
         this.getData = options.getData || (() => []);
         this.getSchema = options.getSchema || (() => []);
@@ -136,7 +135,6 @@ export class AutoExploreController {
         this.showToast = options.showToast || (() => {});
         this.onOpenViewLink = options.onOpenViewLink || null;
 
-        this.dismissed = false;
         this.running = false;
         this.abortController = null;
         this.timerId = null;
@@ -148,99 +146,16 @@ export class AutoExploreController {
     }
 
     onDatasetLoaded() {
-        this.dismissed = false;
         this.userInteractedWithTable = false;
         if (!this.running) {
             this.clearStatusPill();
         }
-        this.refreshStrip();
     }
 
     markTableInteraction() {
         if (this.running) {
             this.userInteractedWithTable = true;
         }
-    }
-
-    refreshStrip() {
-        if (!this.stripEl) return;
-
-        const data = this.getData?.();
-        const hasData = Array.isArray(data) && data.length > 0;
-        if (this.dismissed || !hasData) {
-            this.stripEl.classList.add('hidden');
-            this.stripEl.innerHTML = '';
-            return;
-        }
-
-        const cfg = this.getAgentConfig?.() || {};
-        this.stripEl.classList.remove('hidden');
-        this.stripEl.innerHTML = '';
-
-        const bar = document.createElement('div');
-        bar.className = 'auto-explore-bar';
-
-        const lead = document.createElement('span');
-        lead.className = 'auto-explore-lead';
-        lead.innerHTML = '<i class="fa-solid fa-compass" aria-hidden="true"></i> <span>Auto-Explore</span>';
-        bar.appendChild(lead);
-
-        const lineBreak = document.createElement('span');
-        lineBreak.className = 'auto-explore-break';
-        lineBreak.setAttribute('aria-hidden', 'true');
-        bar.appendChild(lineBreak);
-
-        if (cfg.hasKey) {
-            const input = document.createElement('input');
-            input.type = 'text';
-            input.className = 'auto-explore-input';
-            input.placeholder = 'Optional focus (e.g., revenue drivers, outliers)...';
-            input.setAttribute('aria-label', 'Auto-explore focus prompt');
-            input.value = this.focusText;
-            input.addEventListener('input', (e) => {
-                this.focusText = e.target.value;
-            });
-            input.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') {
-                    e.preventDefault();
-                    this.startRun(input.value);
-                }
-            });
-            bar.appendChild(input);
-
-            const draftBtn = document.createElement('button');
-            draftBtn.type = 'button';
-            draftBtn.className = 'button primary-button auto-explore-draft-btn';
-            draftBtn.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> Draft Story';
-            draftBtn.disabled = this.running;
-            draftBtn.addEventListener('click', () => this.startRun(input.value));
-            bar.appendChild(draftBtn);
-        } else {
-            const muted = document.createElement('span');
-            muted.className = 'auto-explore-muted';
-            muted.textContent = 'API key required';
-            bar.appendChild(muted);
-
-            const cfgBtn = document.createElement('button');
-            cfgBtn.type = 'button';
-            cfgBtn.className = 'button secondary-button auto-explore-config-btn';
-            cfgBtn.textContent = 'Configure key';
-            cfgBtn.addEventListener('click', () => this.openSettingsModal?.());
-            bar.appendChild(cfgBtn);
-        }
-
-        const dismissBtn = document.createElement('button');
-        dismissBtn.type = 'button';
-        dismissBtn.className = 'icon-button auto-explore-dismiss-btn';
-        dismissBtn.setAttribute('aria-label', 'Dismiss auto-explore bar');
-        dismissBtn.innerHTML = '<i class="fa-solid fa-xmark" aria-hidden="true"></i>';
-        dismissBtn.addEventListener('click', () => {
-            this.dismissed = true;
-            this.refreshStrip();
-        });
-        bar.appendChild(dismissBtn);
-
-        this.stripEl.appendChild(bar);
     }
 
     renderRunningPill() {
@@ -313,7 +228,6 @@ export class AutoExploreController {
         this.startedAt = Date.now();
         this.currentStep = 1;
         this.currentLabel = 'Profiling dataset';
-        this.refreshStrip();
         this.renderRunningPill();
 
         this.timerId = setInterval(() => {
@@ -353,14 +267,6 @@ export class AutoExploreController {
                 }
             });
 
-            this.running = false;
-            this.abortController = null;
-            if (this.timerId) {
-                clearInterval(this.timerId);
-                this.timerId = null;
-            }
-            this.refreshStrip();
-
             if (result?.aborted) {
                 this.clearStatusPill();
                 this.showToast?.('Auto-explore cancelled');
@@ -379,13 +285,12 @@ export class AutoExploreController {
                     ? Array.from(canvasMgr.cards.values())
                     : (canvasMgr.exportState?.()?.cards || []);
                 const layoutItems = computeStoryboardLayout(existingCards, result.storyPayload);
-                const data = this.getData?.();
 
                 for (const { cardData, coords } of layoutItems) {
                     if (cardData.type === 'vega' && cardData.payload?.spec) {
                         const spec = cardData.payload.spec;
-                        if ((!spec.data || !spec.data.values || spec.data.values.length === 0) && Array.isArray(data) && data.length > 0) {
-                            cardData.payload.spec = { ...spec, data: { values: data } };
+                        if (!Array.isArray(spec.data?.values) || spec.data.values.length === 0) {
+                            cardData.payload.dataRef = 'active-dataset';
                         }
                     }
                     canvasMgr.addCard({ ...cardData, ...coords }, { silent: true });
@@ -403,12 +308,16 @@ export class AutoExploreController {
 
             return result;
         } catch (err) {
-            this.running = false;
-            this.abortController = null;
             this.clearStatusPill();
-            this.refreshStrip();
             this.showToast?.(err?.message || 'Auto-explore failed', 'error');
             return null;
+        } finally {
+            if (this.timerId) {
+                clearInterval(this.timerId);
+                this.timerId = null;
+            }
+            this.running = false;
+            this.abortController = null;
         }
     }
 
@@ -417,14 +326,16 @@ export class AutoExploreController {
             this.abortController.abort();
             this.abortController = null;
         }
+        if (this.timerId) {
+            clearInterval(this.timerId);
+            this.timerId = null;
+        }
         this.running = false;
         this.clearStatusPill();
-        this.refreshStrip();
     }
 
     destroy() {
         this.cancelRun();
-        if (this.stripEl) this.stripEl.innerHTML = '';
         if (this.statusPillEl) this.statusPillEl.innerHTML = '';
     }
 }

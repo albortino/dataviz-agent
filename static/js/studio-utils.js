@@ -4,26 +4,98 @@
  * AI diagram generation, and column dropdown populations.
  */
 
-import { detectType } from './data-transform.js';
-
 /** Shared categorical color palette across studio charts. */
 export const CHART_CATEGORICAL = [
     '#0072B2', '#D55E00', '#009E73', '#CC79A7',
     '#56B4E9', '#E69F00', '#999999'
 ];
 
+/** Canonical check for tool-internal metadata columns hidden from user pickers. */
+export const isInternalColumn = c => c === 'GL_ORDINAL' || c === '_unit_id' || (typeof c === 'string' && c.startsWith('__'));
+
+/** Escape HTML special characters for safe string interpolation. */
+export function escapeHtml(str) {
+    if (!str && str !== 0) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+/** Thrown by AI generators when provider credentials fail (401/403). */
+export class LlmAuthError extends Error {
+    constructor(message = 'LLM authentication required') {
+        super(message);
+        this.name = 'LlmAuthError';
+        this.code = 'LLM_AUTH_ERROR';
+    }
+}
+
+let workspaceToastTimeout = null;
+
+/** Display a single-queue toast banner in the workspace. */
+export function showToast(message, actionOrVariant = null) {
+    if (typeof document === 'undefined') return;
+    let toast = document.getElementById('canvas-toast-msg');
+    if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'canvas-toast-msg';
+        toast.className = 'canvas-toast';
+        document.body.appendChild(toast);
+    }
+    toast.replaceChildren();
+    toast.classList.remove('toast-warning', 'toast-error');
+
+    const icon = document.createElement('i');
+    if (actionOrVariant === 'warning') {
+        icon.className = 'fa-solid fa-triangle-exclamation';
+        toast.classList.add('toast-warning');
+    } else if (actionOrVariant === 'error') {
+        icon.className = 'fa-solid fa-circle-exclamation';
+        toast.classList.add('toast-error');
+    } else {
+        icon.className = 'fa-solid fa-thumbtack';
+    }
+    icon.setAttribute('aria-hidden', 'true');
+
+    const label = document.createElement('span');
+    label.textContent = message;
+    toast.append(icon, label);
+
+    const hasAction = actionOrVariant && typeof actionOrVariant === 'object'
+        && actionOrVariant.label && typeof actionOrVariant.onClick === 'function';
+    if (hasAction) {
+        toast.classList.add('has-action');
+        const actionBtn = document.createElement('button');
+        actionBtn.type = 'button';
+        actionBtn.className = 'canvas-toast-action';
+        actionBtn.textContent = actionOrVariant.label;
+        actionBtn.addEventListener('click', () => {
+            toast.classList.remove('visible');
+            actionOrVariant.onClick();
+        });
+        toast.appendChild(actionBtn);
+    } else {
+        toast.classList.remove('has-action');
+    }
+
+    toast.classList.add('visible');
+    clearTimeout(workspaceToastTimeout);
+    workspaceToastTimeout = setTimeout(() => {
+        toast.classList.remove('visible');
+    }, hasAction ? 4500 : 2800);
+}
+
 /**
- * Binds sidebar toggle buttons and persists collapse state in localStorage.
+ * Binds sidebar collapse button and persists collapse state in localStorage.
  */
-export function bindCollapsibleSidebar({ sidebar, collapseBtn, expandBtn, storageKey, onToggle }) {
+export function bindSidebarToggle({ sidebar, collapseBtn, storageKey, onToggle }) {
     if (!sidebar) return { setCollapsed: () => {} };
 
     const setCollapsed = (collapsed) => {
         sidebar.classList.toggle('collapsed', collapsed);
-        if (expandBtn) {
-            expandBtn.classList.toggle('active', !collapsed);
-            expandBtn.setAttribute('aria-pressed', !collapsed ? 'true' : 'false');
-        }
         if (storageKey) {
             localStorage.setItem(storageKey, collapsed ? 'true' : 'false');
         }
@@ -35,25 +107,69 @@ export function bindCollapsibleSidebar({ sidebar, collapseBtn, expandBtn, storag
 
     if (storageKey && localStorage.getItem(storageKey) === 'true') {
         setCollapsed(true);
-    } else {
-        const isCollapsed = sidebar.classList.contains('collapsed');
-        if (expandBtn) {
-            expandBtn.classList.toggle('active', !isCollapsed);
-            expandBtn.setAttribute('aria-pressed', !isCollapsed ? 'true' : 'false');
-        }
     }
 
     if (collapseBtn) {
         collapseBtn.addEventListener('click', () => setCollapsed(true));
     }
-    if (expandBtn) {
-        expandBtn.addEventListener('click', () => {
-            const isCurrentlyCollapsed = sidebar.classList.contains('collapsed');
-            setCollapsed(!isCurrentlyCollapsed);
-        });
-    }
 
     return { setCollapsed };
+}
+
+/** Static header chrome capabilities per workspace view. */
+export const STUDIO_PANELS = Object.freeze({
+    vega: { hasSpec: true, hasControls: true },
+    sankey: { hasSpec: true, hasControls: true },
+    mermaid: { hasSpec: true, hasControls: true },
+    sanddance: { hasSpec: false, hasControls: true },
+    lineup: { canPin: true },
+    'graphic-walker': { canPin: true },
+    graphicwalker: { canPin: true },
+    canvas: {}
+});
+
+/**
+ * Synchronizes header Spec, Controls, and Pin buttons against the active view's capabilities.
+ */
+export function syncStudioChrome({
+    activeView,
+    hasData,
+    panels = STUDIO_PANELS,
+    headerSpecBtn,
+    headerControlsBtn,
+    headerControlsLabel,
+    pinBtn
+} = {}) {
+    if (!hasData) {
+        headerSpecBtn?.classList.add('hidden');
+        headerControlsBtn?.classList.add('hidden');
+        pinBtn?.classList.add('hidden');
+        return;
+    }
+
+    const panel = panels?.[activeView] || STUDIO_PANELS[activeView] || {};
+    pinBtn?.classList.toggle('hidden', !panel.canPin);
+
+    if (panel.hasSpec) {
+        headerSpecBtn?.classList.remove('hidden');
+        headerSpecBtn?.setAttribute('title', 'Toggle Syntax / Code (⌘B)');
+        const isSpecOpen = Boolean(panel.specEl && !panel.specEl.classList.contains('collapsed'));
+        headerSpecBtn?.classList.toggle('active', isSpecOpen);
+        headerSpecBtn?.setAttribute('aria-pressed', isSpecOpen ? 'true' : 'false');
+    } else {
+        headerSpecBtn?.classList.add('hidden');
+    }
+
+    if (panel.hasControls) {
+        headerControlsBtn?.classList.remove('hidden');
+        if (headerControlsLabel) headerControlsLabel.textContent = 'Controls';
+        headerControlsBtn?.setAttribute('title', 'Toggle Controls (⌘I)');
+        const isControlsOpen = Boolean(panel.controlsEl && !panel.controlsEl.classList.contains('collapsed'));
+        headerControlsBtn?.classList.toggle('active', isControlsOpen);
+        headerControlsBtn?.setAttribute('aria-pressed', isControlsOpen ? 'true' : 'false');
+    } else {
+        headerControlsBtn?.classList.add('hidden');
+    }
 }
 
 /**
@@ -107,25 +223,39 @@ export function exportSvg(svgEl, format = 'png', filename = 'chart') {
 }
 
 /**
- * Sends a structured prompt to /chat with timeout and code block extraction.
+ * Sends a structured prompt to the active LLM route (browser-direct or /complete) with code block extraction.
  */
 export async function fetchAiDiagram({ systemPrompt, sampleData = [], codeRegex, timeoutMs = 45000 }) {
-    const apiKey = (localStorage.getItem('ai_api_key') || '').trim();
-    const baseUrl = (localStorage.getItem('ai_base_url') || '').trim();
-    const model = (localStorage.getItem('ai_model') || '').trim();
-    const apiVersion = (localStorage.getItem('ai_api_version') || '').trim();
+    const [{ getLlmConfig }, { generateBrowserCompletion }] = await Promise.all([
+        import('./settings.js'),
+        import('./browser-agent.js')
+    ]);
+    const { apiKey, baseUrl, model, apiVersion, directBrowser } = getLlmConfig();
+
+    if (directBrowser) {
+        return await generateBrowserCompletion({
+            systemPrompt,
+            sampleData,
+            codeRegex,
+            timeoutMs,
+            apiKey,
+            baseUrl,
+            model,
+            apiVersion
+        });
+    }
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-        const response = await fetch('/chat', {
+        const response = await fetch('/complete', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: controller.signal,
             body: JSON.stringify({
-                message: systemPrompt,
-                data: sampleData.slice(0, 20),
+                prompt: systemPrompt,
+                data: Array.isArray(sampleData) ? sampleData.slice(0, 20) : undefined,
                 api_key: apiKey || undefined,
                 base_url: baseUrl || undefined,
                 model: model || undefined,
@@ -139,8 +269,7 @@ export async function fetchAiDiagram({ systemPrompt, sampleData = [], codeRegex,
             const errData = await response.json().catch(() => ({}));
             const errDetail = errData.detail || `Server returned ${response.status}`;
             if (response.status === 401 || response.status === 403) {
-                const settingsModal = document.getElementById('settings-modal');
-                if (settingsModal) settingsModal.classList.remove('hidden');
+                throw new LlmAuthError(errDetail);
             }
             throw new Error(errDetail);
         }
@@ -168,8 +297,7 @@ export async function fetchAiDiagram({ systemPrompt, sampleData = [], codeRegex,
  * Supports passing either an HTMLSelectElement or an object { select, includeNone, noneText, defaultVal, defaultIndex }.
  */
 export function populateColumnSelects(selectConfigs, columns, defaultIncludeNone = false) {
-    const isInternalCol = c => c === 'GL_ORDINAL' || c === '_unit_id' || (typeof c === 'string' && c.startsWith('__'));
-    const validCols = (columns || []).filter(c => c && !isInternalCol(c));
+    const validCols = (columns || []).filter(c => c && !isInternalColumn(c));
 
     (selectConfigs || []).forEach(item => {
         const select = item?.nodeType ? item : item?.select;
@@ -179,11 +307,15 @@ export function populateColumnSelects(selectConfigs, columns, defaultIncludeNone
         const noneText = item?.noneText || '(None)';
         const currentVal = select.value;
 
-        const opts = includeNone ? [`<option value="">${noneText}</option>`] : [];
-        validCols.forEach(col => {
-            opts.push(`<option value="${col}">${col}</option>`);
-        });
-        select.innerHTML = opts.join('');
+        select.innerHTML = '';
+        const appendOption = (value, label) => {
+            const opt = document.createElement('option');
+            opt.value = value;
+            opt.textContent = label;
+            select.appendChild(opt);
+        };
+        if (includeNone) appendOption('', noneText);
+        validCols.forEach(col => appendOption(col, col));
 
         if (currentVal && (validCols.includes(currentVal) || (includeNone && currentVal === ''))) {
             select.value = currentVal;
@@ -193,132 +325,6 @@ export function populateColumnSelects(selectConfigs, columns, defaultIncludeNone
             select.value = validCols[item.defaultIndex];
         }
     });
-}
-
-/**
- * Analyzes dataset columns to determine initial categorical and numeric axis selections,
- * and detects whether any unique ID column exists (distinct values = total rows).
- */
-export function getInitialViewColumns(data) {
-    if (!data || data.length === 0) {
-        return {
-            hasIdColumn: false,
-            idColumns: [],
-            categoricalCol: '',
-            numericCol: '',
-            categoricalCols: [],
-            numericCols: []
-        };
-    }
-
-    const totalRows = data.length;
-    const isInternalCol = c => c === 'GL_ORDINAL' || c === '_unit_id' || (typeof c === 'string' && c.startsWith('__'));
-    const cols = Object.keys(data[0] || {}).filter(c => !isInternalCol(c));
-
-    if (cols.length === 0) {
-        return {
-            hasIdColumn: false,
-            idColumns: [],
-            categoricalCol: '',
-            numericCol: '',
-            categoricalCols: [],
-            numericCols: []
-        };
-    }
-
-    const idCols = [];
-    const colDistinctCounts = {};
-    const colTypes = {};
-
-    const isIdName = c => /^(id|_id|uuid|guid|pk|index|row_id|key|code)$/i.test(c) || /(_id|Id|ID)$/.test(c);
-    const isMeasureName = c => /qty|quantity|count|amount|total|volume|sales|revenue|profit|salary|price|cost|weight|height|duration|rate|percent|score|value|val|sum/i.test(c);
-
-    cols.forEach(col => {
-        let isUnique = totalRows > 1;
-        const seen = new Set();
-        for (let i = 0; i < totalRows; i++) {
-            const v = data[i][col];
-            if (v === null || v === undefined || v === '') {
-                isUnique = false;
-            } else if (seen.has(v)) {
-                isUnique = false;
-            } else {
-                seen.add(v);
-            }
-        }
-        colDistinctCounts[col] = seen.size;
-
-        for (let r = 0; r < Math.min(totalRows, 50); r++) {
-            const val = data[r][col];
-            if (val !== null && val !== undefined && val !== '') {
-                colTypes[col] = detectType(val);
-                break;
-            }
-        }
-        if (!colTypes[col]) colTypes[col] = 'String';
-
-        const isNumeric = colTypes[col] === 'Number';
-        const isStrictId = isUnique && seen.size === totalRows && (
-            isIdName(col) ||
-            (!isNumeric && !isMeasureName(col)) ||
-            (isNumeric && isIdName(col))
-        );
-
-        if (isStrictId) {
-            idCols.push(col);
-        }
-    });
-
-    const hasIdColumn = idCols.length > 0;
-    const numericCols = cols.filter(c => colTypes[c] === 'Number');
-
-    const nonIdCols = cols.filter(c => !idCols.includes(c));
-
-    const scoredCategoricals = (nonIdCols.length > 0 ? nonIdCols : cols).map(c => {
-        const type = colTypes[c];
-        const distinct = colDistinctCounts[c] || 0;
-        let score = 0;
-
-        if (type === 'String' || type === 'Boolean') {
-            score += 100;
-            if (distinct >= 2 && distinct <= 30) score += 50;
-            else if (distinct <= 100) score += 25;
-            else if (distinct > 500) score -= 30;
-        } else if (type === 'Date' || type === 'DateTime' || type === 'Time') {
-            score += 60;
-            if (distinct <= 50) score += 20;
-        } else if (type === 'Number') {
-            if (distinct >= 2 && distinct <= 20 && distinct < totalRows) {
-                score += 40;
-            } else {
-                score -= 50;
-            }
-        }
-
-        if (isIdName(c)) score -= 60;
-        if (idCols.includes(c)) score -= 200;
-
-        return { col: c, score, distinct, type };
-    });
-
-    scoredCategoricals.sort((a, b) => b.score - a.score);
-
-    const categoricalCol = scoredCategoricals[0]?.col || cols[0];
-
-    const validNumeric = numericCols.filter(c => !idCols.includes(c) || numericCols.length === 1);
-    let numericCol = validNumeric.find(c => c !== categoricalCol) || validNumeric[0];
-    if (!numericCol) {
-        numericCol = cols.find(c => c !== categoricalCol && !idCols.includes(c)) || cols.find(c => c !== categoricalCol) || cols[0];
-    }
-
-    return {
-        hasIdColumn,
-        idColumns: idCols,
-        categoricalCol,
-        numericCol,
-        categoricalCols: scoredCategoricals.map(s => s.col),
-        numericCols
-    };
 }
 
 /**

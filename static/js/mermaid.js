@@ -4,7 +4,7 @@
  * AI diagram generation via backend agent, live rendering, zoom, and exports.
  */
 
-import { aggregateValues, aggregateFlows } from './data-transform.js';
+import { aggregateValues, aggregateFlows, getInitialViewColumns } from './data-transform.js';
 import {
     SHARED_CONFIG_OPTIONS,
     MERMAID_CONFIG_OPTIONS,
@@ -19,9 +19,9 @@ import {
     exportSvg,
     extractStandaloneSvg,
     fetchAiDiagram,
-    bindCollapsibleSidebar,
+    bindSidebarToggle,
+    isInternalColumn,
     populateColumnSelects,
-    getInitialViewColumns,
     bindAiModal,
     withButtonSpinner
 } from './studio-utils.js';
@@ -198,7 +198,6 @@ export class MermaidManager {
         // DOM elements
         this.sidebar = document.getElementById('mermaid-sidebar');
         this.collapseBtn = document.getElementById('mermaid-collapse-btn');
-        this.expandBtn = document.getElementById('mermaid-expand-btn');
         this.formatBtn = document.getElementById('mermaid-format-btn');
         this.textEditor = document.getElementById('mermaid-text-editor');
         this.presetSelect = document.getElementById('mermaid-chart-preset');
@@ -232,7 +231,6 @@ export class MermaidManager {
         this.exportSvgBtn = document.getElementById('mermaid-export-svg-btn');
         this.controlsSidebar = document.getElementById('mermaid-controls-sidebar');
         this.controlsCollapseBtn = document.getElementById('mermaid-controls-collapse-btn');
-        this.controlsExpandBtn = document.getElementById('mermaid-controls-expand-btn');
         this.aiModal = document.getElementById('mermaid-ai-modal');
         this.aiModalPrompt = document.getElementById('mermaid-ai-prompt-input');
         this.aiModalCloseBtn = document.getElementById('close-mermaid-ai-modal-btn');
@@ -243,6 +241,7 @@ export class MermaidManager {
         this.sourceChartId = null;
         this.onApplyToChat = options.onApplyToChat || null;
         this.getDatasetName = options.getDatasetName || null;
+        this.onAuthError = typeof options.onAuthError === 'function' ? options.onAuthError : null;
     }
 
     setSourceChartId(chartId) {
@@ -278,16 +277,14 @@ export class MermaidManager {
             }
         }
 
-        this.leftSidebarToggle = bindCollapsibleSidebar({
+        this.leftSidebarToggle = bindSidebarToggle({
             sidebar: this.sidebar,
             collapseBtn: this.collapseBtn,
-            expandBtn: this.expandBtn,
             storageKey: 'mermaid_sidebar_collapsed'
         });
-        this.controlsSidebarToggle = bindCollapsibleSidebar({
+        this.controlsSidebarToggle = bindSidebarToggle({
             sidebar: this.controlsSidebar,
             collapseBtn: this.controlsCollapseBtn,
-            expandBtn: this.controlsExpandBtn,
             storageKey: 'mermaid_controls_collapsed'
         });
         if (window.innerWidth < 900) {
@@ -390,7 +387,7 @@ export class MermaidManager {
         const { config } = splitFrontmatter(this.textEditor ? this.textEditor.value : '');
 
         const openCategories = new Set();
-        this.configPanel.querySelectorAll('.mermaid-config-details[open]').forEach(el => {
+        this.configPanel.querySelectorAll('.studio-config-details[open]').forEach(el => {
             if (el.dataset.category) openCategories.add(el.dataset.category);
         });
 
@@ -412,14 +409,14 @@ export class MermaidManager {
             if (catOptions.length === 0) return;
 
             const details = document.createElement('details');
-            details.className = 'control-group mermaid-config-details';
+            details.className = 'control-group studio-config-details';
             details.dataset.category = cat.id;
             if (openCategories.has(cat.id)) {
                 details.open = true;
             }
 
             const summary = document.createElement('summary');
-            summary.className = 'mermaid-config-summary';
+            summary.className = 'studio-config-summary';
             summary.innerHTML = `<span class="cursor-pointer-no-margin">${cat.label}</span><i class="fa-solid fa-chevron-down details-chevron"></i>`;
 
             const content = document.createElement('div');
@@ -586,7 +583,7 @@ export class MermaidManager {
     updateColumnOptions() {
         const currentData = this.getData();
         if (!currentData || currentData.length === 0) return;
-        const columns = Object.keys(currentData[0]);
+        const columns = Object.keys(currentData[0]).filter(c => !isInternalColumn(c));
         const initialCols = getInitialViewColumns(currentData);
 
         const numCol = initialCols.numericCol || columns.find(c => {
@@ -821,11 +818,6 @@ export class MermaidManager {
             return;
         }
 
-        const apiKey = (localStorage.getItem('ai_api_key') || '').trim();
-        const baseUrl = (localStorage.getItem('ai_base_url') || '').trim();
-        const model = (localStorage.getItem('ai_model') || '').trim();
-        const apiVersion = (localStorage.getItem('ai_api_version') || '').trim();
-
         const preset = this.presetSelect?.value || 'xychart';
         const col1 = this.sourceCol ? this.sourceCol.value : '';
         const col2 = this.targetCol ? this.targetCol.value : '';
@@ -889,6 +881,9 @@ export class MermaidManager {
         } catch (err) {
             console.error("Mermaid AI generation error:", err);
             alert(`AI generation failed: ${err.message}`);
+            if (err?.code === 'LLM_AUTH_ERROR') {
+                this.onAuthError?.(err);
+            }
         }
     }
 

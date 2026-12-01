@@ -42,7 +42,7 @@ export const TUTORIAL_STEPS = [
         id: 'security-settings',
         selector: '#workspace-dropdown-btn',
         title: 'Security & inference settings',
-        body: 'Open Workspace -> AI Model Settings to switch between server-based or browser-only inference for data security and BYOK keys.'
+        body: 'Open Settings -> Model to switch between server-based or browser-only inference for data security and BYOK keys.'
     }
 ];
 

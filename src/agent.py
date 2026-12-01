@@ -1,14 +1,15 @@
 import os
 import re
 import json
-import inspect
 import pandas as pd
 import numpy as np
 from openai import OpenAI, AzureOpenAI
 try:
-    from src.tools import AVAILABLE_TOOLS, get_dataframe_schema, OPENAI_TOOLS, CLIENT_DELEGATED_TOOLS
+    from src.tools import get_dataframe_schema, OPENAI_TOOLS, CLIENT_DELEGATED_TOOLS
+    from src.sandbox import execute_python_code
 except ImportError:
-    from tools import AVAILABLE_TOOLS, get_dataframe_schema, OPENAI_TOOLS, CLIENT_DELEGATED_TOOLS
+    from tools import get_dataframe_schema, OPENAI_TOOLS, CLIENT_DELEGATED_TOOLS
+    from sandbox import execute_python_code
 try:
     from src.agent_skills import normalize_active_skills
 except ImportError:
@@ -17,6 +18,14 @@ except ImportError:
     except ImportError:
         def normalize_active_skills(active_skills):
             return sorted(active_skills) if active_skills else ["dataviz", "data-audit"]
+
+
+DUPLICATE_CALL_HINT = "Already executed with identical arguments; synthesize findings or query a different slice."
+
+
+def _canonical_tool_key(func_name: str, func_args: dict) -> str:
+    normalized = func_args if isinstance(func_args, dict) else {}
+    return f"{func_name}:{json.dumps(normalized, sort_keys=True, default=str)}"
 
 
 def _sanitize_answer(text: str) -> str:
@@ -69,7 +78,9 @@ class ReActAgent:
         active_skills: list = None,
         row_count: int = None,
         dataset_profile: str = None,
-        delegate_client_tools: bool = True
+        delegate_client_tools: bool = True,
+        client=None,
+        timeout: float = 45.0,
     ):
         self.df = df if df is not None else pd.DataFrame()
         self.schema = get_dataframe_schema(self.df)
@@ -92,19 +103,23 @@ class ReActAgent:
 
         is_azure = "openai.azure.com" in self.base_url or "azure.com" in self.base_url
 
-        if is_azure:
+        if client is not None:
+            self.client = client
+        elif is_azure:
             clean_endpoint = re.sub(r"/openai(/.*)?$", "", self.base_url.rstrip("/"))
             self.client = AzureOpenAI(
                 azure_endpoint=clean_endpoint,
                 api_key=self.api_key or "no-key",
-                api_version=self.api_version
+                api_version=self.api_version,
+                timeout=timeout
             )
         else:
             extra_headers = {"x-api-key": self.api_key} if ("anthropic" in self.base_url and self.api_key) else None
             self.client = OpenAI(
                 api_key=self.api_key or "no-key",
                 base_url=self.base_url,
-                default_headers=extra_headers
+                default_headers=extra_headers,
+                timeout=timeout
             )
 
     def _build_response(self, answer: str, logs: list = None, images: list = None, code_blocks: list = None, status: str = "completed") -> dict:
@@ -119,48 +134,21 @@ class ReActAgent:
         }
 
     def _execute_tool(self, tool_name: str, tool_args: dict):
-        """Executes a tool on the DataFrame and returns an observation and any generated images."""
+        """Executes server-side Python tools directly and rejects un-delegated or unknown tools."""
         if tool_name == "audit_dataset" and not self.audit_on:
             return "Error: Tool 'audit_dataset' is disabled (data-audit skill off).", []
-        if tool_name not in AVAILABLE_TOOLS:
-            return f"Error: Tool '{tool_name}' not recognized.", []
-        
-        fn = AVAILABLE_TOOLS[tool_name]
-        try:
-            if isinstance(tool_args, dict):
-                clean_args = {k: v for k, v in tool_args.items() if k not in ['df', 'self']}
-                sig = inspect.signature(fn)
-                expected_params = [p.name for p in sig.parameters.values() if p.name != 'df']
-
-                # Common alias mapping
-                if clean_args and not set(clean_args.keys()).issubset(set(expected_params)):
-                    if len(expected_params) >= 1 and len(clean_args) == 1:
-                        clean_args = {expected_params[0]: next(iter(clean_args.values()))}
-                    else:
-                        alias_map = {
-                            'arg': 'column', 'col': 'column', 'column_name': 'column', 'cols': 'columns',
-                            'group_col': 'group_col', 'groupby': 'group_col', 'group': 'group_col',
-                            'agg_col': 'agg_col', 'agg_cols': 'agg_cols',
-                            'col_a': 'col_a', 'col_b': 'col_b', 'value': 'value',
-                            'script': 'code', 'python_code': 'code', 'py_code': 'code'
-                        }
-                        mapped = {alias_map.get(k, k): v for k, v in clean_args.items() if alias_map.get(k, k) in expected_params}
-                        if mapped:
-                            clean_args = mapped
-                result = fn(self.df, **clean_args)
-            else:
-                result = fn(self.df)
-
-            if tool_name == "apply_filter":
-                self.df = result
-                return f"Filtered dataset to {len(self.df)} rows", []
-            
-            if isinstance(result, dict) and "output" in result and "images" in result:
-                return str(result["output"])[:1000], result.get("images", [])
-
-            return str(result)[:500], []
-        except Exception as e:
-            return f"Tool execution error: {str(e)}", []
+        if tool_name == "execute_python_code":
+            args = tool_args if isinstance(tool_args, dict) else {}
+            code = args.get("code") or args.get("python_code") or args.get("script") or ""
+            sql_query = args.get("sql_query") or args.get("query") or args.get("sql")
+            try:
+                result = execute_python_code(self.df, code, sql_query=sql_query)
+                return str(result.get("output", ""))[:1000], result.get("images", [])
+            except Exception as e:
+                return f"Tool execution error: {str(e)}", []
+        if tool_name in CLIENT_DELEGATED_TOOLS:
+            return f"Client delegation required: '{tool_name}' must be executed client-side via DuckDB-Wasm.", []
+        return f"Error: Tool '{tool_name}' not recognized.", []
 
     def _build_system_prompt(self) -> str:
         """Assemble the system prompt, filtering skill blocks by toggle state."""
@@ -243,7 +231,7 @@ class ReActAgent:
             "EXECUTION CAPABILITIES:\n"
             "- Python Matplotlib/Seaborn: Call `generate_python_chart(sql_query, python_code)` strictly when creating visual plots or charts. Figures generated via `plt` are captured, linted, and rendered directly in chat.\n"
             "- Python Data Science & ML: Call `execute_python_code(code, sql_query=...)` for machine learning (e.g. scikit-learn models like KNeighborsClassifier, clustering, regressions), statistical modeling (statsmodels), or general Python scripts. Provide `sql_query` to project data into `df`, or omit `sql_query` for pure scripts.\n"
-            "- Mermaid diagrams: Use Mermaid tools (`generate_mermaid_sankey`, `generate_mermaid_radar`, `generate_mermaid_treemap`, `generate_mermaid_flowchart`, `generate_mermaid_pie`, `generate_mermaid_xy_chart`) or code blocks."
+            "- Mermaid diagrams: Query any needed data with `execute_sql`, then output the diagram directly inside a fenced ```mermaid ... ``` code block."
         )
         return base
 
@@ -298,6 +286,25 @@ class ReActAgent:
                     logs.append(f"Observation (DuckDB-Wasm): {str(tr_content)[:400]}")
 
         max_steps = 10
+        tool_call_counts = {}
+        last_tool_call_key = None
+        for m in messages:
+            if m.get("role") == "assistant" and isinstance(m.get("tool_calls"), list):
+                for prev_tc in m["tool_calls"]:
+                    fn_obj = prev_tc.get("function", {}) if isinstance(prev_tc, dict) else {}
+                    prev_name = fn_obj.get("name", "")
+                    raw_args = fn_obj.get("arguments", {})
+                    if isinstance(raw_args, dict):
+                        prev_args = raw_args
+                    else:
+                        try:
+                            prev_args = json.loads(raw_args) if raw_args else {}
+                        except Exception:
+                            prev_args = {}
+                    if prev_name:
+                        prev_key = _canonical_tool_key(prev_name, prev_args)
+                        tool_call_counts[prev_key] = tool_call_counts.get(prev_key, 0) + 1
+                        last_tool_call_key = prev_key
 
         try:
             active_tools = self._active_openai_tools()
@@ -327,7 +334,22 @@ class ReActAgent:
                         except Exception:
                             func_args = {}
                         tc_id = tool_call.id
-                        
+
+                        call_key = _canonical_tool_key(func_name, func_args)
+                        call_count = tool_call_counts.get(call_key, 0) + 1
+                        tool_call_counts[call_key] = call_count
+                        is_duplicate = (call_key == last_tool_call_key) or (call_count > 2)
+                        last_tool_call_key = call_key
+
+                        if is_duplicate:
+                            logs.append(f"Step {step+1} [Deduplicated]: {func_name}({json.dumps(func_args)})")
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc_id,
+                                "content": DUPLICATE_CALL_HINT
+                            })
+                            continue
+
                         if self.delegate_client_tools and func_name in CLIENT_DELEGATED_TOOLS:
                             logs.append(f"Step {step+1} [Delegating to DuckDB-Wasm]: {func_name}({json.dumps(func_args)})")
                             client_calls.append({
@@ -395,8 +417,8 @@ class ReActAgent:
             collected_code = [run.get("code", "") for run in image_runs for _ in run.get("imgs", [])]
             return self._build_response(err_msg, logs, collected_images, collected_code)
 
-        last_answer = "Generated the requested chart(s) based on your dataset." if collected_images else "Here is the summary based on the analysis completed."
         collected_images = [img for run in image_runs for img in run.get("imgs", [])]
         collected_code = [run.get("code", "") for run in image_runs for _ in run.get("imgs", [])]
+        last_answer = "Generated the requested chart(s) based on your dataset." if collected_images else "Here is the summary based on the analysis completed."
         return self._build_response(_sanitize_answer(last_answer), logs, collected_images, collected_code)
 

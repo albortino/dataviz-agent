@@ -5,16 +5,132 @@
  */
 
 import { validateBrowserDirectConnection } from './browser-agent.js';
+import { escapeHtml } from './studio-utils.js';
+
+let _cachedServerDefaults = {};
+
+function readStorage(key) {
+    try {
+        return typeof localStorage !== 'undefined' ? (localStorage.getItem(key) || '') : '';
+    } catch {
+        return '';
+    }
+}
+
+function writeStorage(key, value) {
+    try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(key, String(value));
+    } catch {
+        // Ignore storage quota or restricted context errors
+    }
+}
+
+function removeStorage(key) {
+    try {
+        if (typeof localStorage !== 'undefined') localStorage.removeItem(key);
+    } catch {
+        // Ignore restricted context errors
+    }
+}
+
+/**
+ * Returns normalized LLM settings from localStorage with server preset fallbacks.
+ */
+export function getLlmConfig(serverDefaults = _cachedServerDefaults) {
+    const defaults = serverDefaults || {};
+    const hasServerConfig = Boolean(defaults.has_server_config);
+    const defaultPresetId = defaults.defaultPresetId || 'deepseek-flash';
+    const serverDefaultPreset = defaults.default_preset || (hasServerConfig ? 'custom' : defaultPresetId);
+
+    const presetsMap = defaults.presetsMap || (Array.isArray(defaults.presets)
+        ? Object.fromEntries(defaults.presets.map(p => [
+            p.id || p.model || p.name,
+            {
+                baseUrl: p.base_url || p.baseUrl || '',
+                model: p.model || '',
+                apiVersion: p.api_version || p.apiVersion || ''
+            }
+        ]))
+        : {});
+
+    let preset = readStorage('ai_preset').trim();
+    const knownPreset = Boolean(presetsMap[preset] || preset === 'custom');
+    if (!preset || (hasServerConfig && (preset === 'deepseek-flash' || (Object.keys(presetsMap).length > 0 && !knownPreset)))) {
+        preset = serverDefaultPreset;
+    }
+
+    const presetConfig = presetsMap[preset];
+    const serverBaseUrl = defaults.default_base_url || '';
+    const serverModel = defaults.default_model || '';
+
+    const fallbackBaseUrl = (hasServerConfig && serverBaseUrl)
+        || (preset === 'custom' && serverBaseUrl)
+        || serverBaseUrl
+        || presetConfig?.baseUrl
+        || 'https://api.deepseek.com';
+
+    const fallbackModel = (hasServerConfig && serverModel)
+        || (preset === 'custom' && serverModel)
+        || serverModel
+        || presetConfig?.model
+        || 'deepseek-flash';
+
+    let baseUrl = readStorage('ai_base_url').trim();
+    if (!baseUrl || (hasServerConfig && baseUrl === 'https://api.deepseek.com')) {
+        baseUrl = fallbackBaseUrl;
+    }
+
+    let model = readStorage('ai_model').trim();
+    if (!model || (hasServerConfig && model === 'deepseek-flash')) {
+        model = fallbackModel;
+    }
+
+    const apiVersion = readStorage('ai_api_version').trim()
+        || defaults.default_api_version
+        || defaults.api_version
+        || presetConfig?.apiVersion
+        || '2024-10-21';
+
+    const apiKey = readStorage('ai_api_key').trim();
+    const directBrowser = readStorage('ai_direct_browser') === 'true';
+
+    return { preset, baseUrl, model, apiVersion, apiKey, directBrowser };
+}
+
+/**
+ * Persists a partial LLM configuration update to localStorage.
+ */
+export function saveLlmConfig(patch = {}) {
+    const stringFields = {
+        preset: 'ai_preset',
+        baseUrl: 'ai_base_url',
+        model: 'ai_model',
+        apiVersion: 'ai_api_version',
+        apiKey: 'ai_api_key'
+    };
+
+    for (const [field, storageKey] of Object.entries(stringFields)) {
+        if (!(field in patch) || patch[field] === undefined) continue;
+        const val = patch[field] === null ? '' : String(patch[field]).trim();
+        if (field === 'baseUrl' && !val) {
+            removeStorage(storageKey);
+        } else {
+            writeStorage(storageKey, val);
+        }
+    }
+
+    if ('directBrowser' in patch && patch.directBrowser !== undefined) {
+        writeStorage('ai_direct_browser', patch.directBrowser ? 'true' : 'false');
+    }
+}
 
 export class SettingsManager {
     constructor(options = {}) {
         this.onSettingsSaved = options.onSettingsSaved || (() => { });
+        this.onClose = typeof options.onClose === 'function' ? options.onClose : (() => { });
         this.presets = {};
         this.defaultPresetId = 'deepseek-flash';
 
-        this.settingsBtn = document.getElementById('settings-btn');
-        this.settingsModal = document.getElementById('settings-modal');
-        this.closeSettingsModalBtn = document.getElementById('close-settings-modal-btn');
         this.cancelSettingsModalBtn = document.getElementById('cancel-settings-modal-btn');
         this.saveSettingsBtn = document.getElementById('save-settings-btn');
 
@@ -24,7 +140,6 @@ export class SettingsManager {
         this.advBaseUrlGroup = document.getElementById('ai-adv-base-url-group');
         this.endpointGroup = document.getElementById('ai-endpoint-group');
         this.endpointLabel = document.getElementById('ai-endpoint-label');
-        this.endpointHelp = document.getElementById('ai-endpoint-help');
 
         this.modelNameInput = document.getElementById('ai-model-name');
         this.modelNameLabel = document.getElementById('ai-model-name-label');
@@ -55,6 +170,7 @@ export class SettingsManager {
             if (resp.ok) {
                 const data = await resp.json();
                 this.serverSettings = data;
+                _cachedServerDefaults = data;
                 if (data.default_preset) {
                     this.defaultPresetId = data.default_preset;
                 } else if (data.has_server_config) {
@@ -96,7 +212,7 @@ export class SettingsManager {
         }
     }
 
-    setRouteMode(mode, updateStorage = false) {
+    setRouteMode(mode) {
         if (!this.routeSwitcher) return;
         const serverBtn = this.routeSwitcher.querySelector('[data-mode="server"]');
         const browserBtn = this.routeSwitcher.querySelector('[data-mode="browser"]');
@@ -109,15 +225,11 @@ export class SettingsManager {
                 ? 'Client-side LLM call (best for corporate VPN; code execution disabled)'
                 : 'Full agent mode (executes python and visual transformations on backend)';
         }
-
-        if (updateStorage) {
-            localStorage.setItem('ai_direct_browser', mode === 'browser' ? 'true' : 'false');
-        }
     }
 
     getRouteMode() {
         if (!this.routeSwitcher) {
-            return localStorage.getItem('ai_direct_browser') === 'true' ? 'browser' : 'server';
+            return getLlmConfig(this.serverSettings).directBrowser ? 'browser' : 'server';
         }
         const activeBtn = this.routeSwitcher.querySelector('.route-segmented-btn.active, .route-pill-opt.active');
         return activeBtn ? activeBtn.dataset.mode : 'server';
@@ -158,57 +270,27 @@ export class SettingsManager {
     }
 
     loadSavedSettings() {
-        const hasServerConfig = Boolean(this.serverSettings?.has_server_config);
-        const serverDefaultPreset = this.serverSettings?.default_preset || (hasServerConfig ? 'custom' : this.defaultPresetId);
+        const cfg = getLlmConfig({
+            ...this.serverSettings,
+            presetsMap: this.presets,
+            defaultPresetId: this.defaultPresetId
+        });
 
-        let savedPreset = localStorage.getItem('ai_preset');
-        if (!savedPreset || (hasServerConfig && (savedPreset === 'deepseek-flash' || !this.presets[savedPreset]))) {
-            savedPreset = serverDefaultPreset;
-        }
-
-        const currentPresetConfig = this.presets[savedPreset];
-        const serverBaseUrl = this.serverSettings?.default_base_url;
-        const serverModel = this.serverSettings?.default_model;
-
-        const fallbackBaseUrl = (hasServerConfig && serverBaseUrl)
-            || (savedPreset === 'custom' && serverBaseUrl)
-            || serverBaseUrl
-            || (currentPresetConfig ? currentPresetConfig.baseUrl : 'https://api.deepseek.com');
-
-        const fallbackModel = (hasServerConfig && serverModel)
-            || (savedPreset === 'custom' && serverModel)
-            || serverModel
-            || (currentPresetConfig ? currentPresetConfig.model : 'deepseek-flash');
-
-        let savedBaseUrl = localStorage.getItem('ai_base_url');
-        if (!savedBaseUrl || (hasServerConfig && savedBaseUrl === 'https://api.deepseek.com')) {
-            savedBaseUrl = fallbackBaseUrl;
-        }
-
-        let savedModel = localStorage.getItem('ai_model');
-        if (!savedModel || (hasServerConfig && savedModel === 'deepseek-flash')) {
-            savedModel = fallbackModel;
-        }
-
-        const savedApiVersion = localStorage.getItem('ai_api_version') || (currentPresetConfig ? currentPresetConfig.apiVersion : '') || '2024-10-21';
-        const savedApiKey = localStorage.getItem('ai_api_key') || '';
-        const savedDirect = localStorage.getItem('ai_direct_browser') === 'true';
-
-        if (this.presetSelect) this.presetSelect.value = savedPreset;
-        if (this.baseUrlInput) this.baseUrlInput.value = savedBaseUrl;
-        if (this.advBaseUrlInput) this.advBaseUrlInput.value = savedBaseUrl;
-        if (this.modelNameInput) this.modelNameInput.value = savedModel;
-        if (this.apiVersionInput) this.apiVersionInput.value = savedApiVersion;
+        if (this.presetSelect) this.presetSelect.value = cfg.preset;
+        if (this.baseUrlInput) this.baseUrlInput.value = cfg.baseUrl;
+        if (this.advBaseUrlInput) this.advBaseUrlInput.value = cfg.baseUrl;
+        if (this.modelNameInput) this.modelNameInput.value = cfg.model;
+        if (this.apiVersionInput) this.apiVersionInput.value = cfg.apiVersion;
         if (this.apiKeyInput) {
-            this.apiKeyInput.value = savedApiKey;
-            if (this.serverSettings?.has_server_key && !savedApiKey) {
+            this.apiKeyInput.value = cfg.apiKey;
+            if (this.serverSettings?.has_server_key && !cfg.apiKey) {
                 this.apiKeyInput.placeholder = "(Configured on server)";
             } else {
                 this.apiKeyInput.placeholder = "sk-...";
             }
         }
 
-        this.setRouteMode(savedDirect ? 'browser' : 'server');
+        this.setRouteMode(cfg.directBrowser ? 'browser' : 'server');
         this.updateContextualFields();
 
         if (this.pingStatus) {
@@ -227,16 +309,18 @@ export class SettingsManager {
             targetBaseUrl = this.advBaseUrlInput.value.trim();
         }
 
-        if (this.presetSelect) localStorage.setItem('ai_preset', preset);
-        if (targetBaseUrl) localStorage.setItem('ai_base_url', targetBaseUrl);
-        if (this.modelNameInput) localStorage.setItem('ai_model', this.modelNameInput.value.trim());
-        if (this.apiVersionInput) localStorage.setItem('ai_api_version', this.apiVersionInput.value.trim());
-        if (this.apiKeyInput) localStorage.setItem('ai_api_key', this.apiKeyInput.value.trim());
+        const patch = {
+            directBrowser: this.getRouteMode() === 'browser'
+        };
+        if (this.presetSelect) patch.preset = preset;
+        if (targetBaseUrl) patch.baseUrl = targetBaseUrl;
+        if (this.modelNameInput) patch.model = this.modelNameInput.value.trim();
+        if (this.apiVersionInput) patch.apiVersion = this.apiVersionInput.value.trim();
+        if (this.apiKeyInput) patch.apiKey = this.apiKeyInput.value.trim();
 
-        const routeMode = this.getRouteMode();
-        localStorage.setItem('ai_direct_browser', routeMode === 'browser' ? 'true' : 'false');
+        saveLlmConfig(patch);
 
-        if (this.settingsModal) this.settingsModal.classList.add('hidden');
+        this.onClose();
         this.onSettingsSaved();
     }
 
@@ -268,7 +352,7 @@ export class SettingsManager {
                     baseUrl: targetBaseUrl,
                     model,
                     apiVersion,
-                    timeout: 2000
+                    timeout: 6000
                 });
                 const latency = Math.round(performance.now() - start);
 
@@ -277,11 +361,11 @@ export class SettingsManager {
                     this.pingStatus.innerHTML = `<i class="fa-solid fa-circle-check"></i> <span>Ping: ${latency}ms</span>`;
                 } else {
                     this.pingStatus.className = 'ping-status-bar error';
-                    this.pingStatus.innerHTML = `<i class="fa-solid fa-circle-exclamation"></i> <span>Failed: ${res.error || 'Connection failed'}</span>`;
+                    this.pingStatus.innerHTML = `<i class="fa-solid fa-circle-exclamation"></i> <span>Failed: ${escapeHtml(res.error || 'Connection failed')}</span>`;
                 }
             } else {
                 const controller = new AbortController();
-                const timeoutTimer = setTimeout(() => controller.abort(), 2000);
+                const timeoutTimer = setTimeout(() => controller.abort(), 6000);
 
                 const resp = await fetch('/validate_key', {
                     method: 'POST',
@@ -305,7 +389,7 @@ export class SettingsManager {
                         this.pingStatus.innerHTML = `<i class="fa-solid fa-circle-check"></i> <span>Ping: ${latency}ms</span>`;
                     } else {
                         this.pingStatus.className = 'ping-status-bar error';
-                        this.pingStatus.innerHTML = `<i class="fa-solid fa-circle-exclamation"></i> <span>Failed: ${data.error || 'Validation error'}</span>`;
+                        this.pingStatus.innerHTML = `<i class="fa-solid fa-circle-exclamation"></i> <span>Failed: ${escapeHtml(data.error || 'Validation error')}</span>`;
                     }
                 } else {
                     this.pingStatus.className = 'ping-status-bar error';
@@ -315,7 +399,7 @@ export class SettingsManager {
         } catch (e) {
             const isTimeout = e.name === 'AbortError';
             this.pingStatus.className = 'ping-status-bar error';
-            this.pingStatus.innerHTML = `<i class="fa-solid fa-circle-exclamation"></i> <span>Failed: ${isTimeout ? 'Timeout after 2s' : (e.message || 'Network error')}</span>`;
+            this.pingStatus.innerHTML = `<i class="fa-solid fa-circle-exclamation"></i> <span>Failed: ${escapeHtml(isTimeout ? 'Timeout after 6s' : (e.message || 'Network error'))}</span>`;
         }
     }
 
@@ -332,7 +416,7 @@ export class SettingsManager {
                     }
                     if (preset === 'azure-openai') {
                         // Azure corporate endpoints default to Direct Browser for VPN compatibility
-                        this.setRouteMode('browser', true);
+                        this.setRouteMode('browser');
                     }
                 } else if (preset === 'custom') {
                     if (this.serverSettings?.default_base_url && this.baseUrlInput) {
@@ -351,7 +435,7 @@ export class SettingsManager {
             this.routeSwitcher.querySelectorAll('.route-segmented-btn, .route-pill-opt').forEach(btn => {
                 btn.addEventListener('click', () => {
                     const mode = btn.dataset.mode;
-                    this.setRouteMode(mode, true);
+                    this.setRouteMode(mode);
                     if (this.pingStatus) this.pingStatus.style.display = 'none';
                 });
             });
@@ -368,23 +452,8 @@ export class SettingsManager {
             this.testConnectionBtn.addEventListener('click', () => this.testConnection());
         }
 
-        if (this.settingsBtn) {
-            this.settingsBtn.addEventListener('click', () => {
-                this.loadSavedSettings();
-                if (this.settingsModal) this.settingsModal.classList.remove('hidden');
-            });
-        }
-
-        if (this.closeSettingsModalBtn) {
-            this.closeSettingsModalBtn.addEventListener('click', () => {
-                if (this.settingsModal) this.settingsModal.classList.add('hidden');
-            });
-        }
-
         if (this.cancelSettingsModalBtn) {
-            this.cancelSettingsModalBtn.addEventListener('click', () => {
-                if (this.settingsModal) this.settingsModal.classList.add('hidden');
-            });
+            this.cancelSettingsModalBtn.addEventListener('click', () => this.onClose());
         }
 
         if (this.saveSettingsBtn) {
