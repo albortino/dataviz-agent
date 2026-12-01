@@ -7,29 +7,42 @@ export const TUTORIAL_STORAGE_KEY = 'dataviz_tutorial_seen';
 
 export const TUTORIAL_STEPS = [
     {
-        id: 'load-data',
+        id: 'data-panel',
         selector: '#data-dropdown-btn',
         fallbackSelector: '#empty-demo-btn',
-        title: 'Load your dataset',
-        body: 'Upload a CSV, paste from clipboard, or load the sample dataset to start.'
+        title: 'Data panel: load, transform & reset',
+        body: 'Open the Data menu to upload a CSV, paste data, transform or rename columns in Data View, or reset the workspace.'
     },
     {
         id: 'explore-views',
         selector: '#view-controls',
         title: 'Explore in Table & Explorer',
-        body: 'Inspect column distributions and filters in Table, or drag and drop variables in Explorer.'
+        body: 'Inspect column distributions and interactive filters in Table, or drag and drop variables in Explorer.'
     },
     {
         id: 'charts-canvas',
         selector: '#plots-split-hub',
-        title: 'Charts & Canvas',
-        body: 'Switch between Vega-Lite, Sankey, Mermaid, and Particles under Charts, and pin views to Canvas.'
+        title: 'Charts, Canvas & Pin View',
+        body: 'Create Vega-Lite, Sankey, Mermaid, or Particles visuals under Charts, and click Pin View to save live Table or Explorer states onto Canvas.'
     },
     {
         id: 'ai-copilot',
         selector: '#show-agent-btn',
         title: 'AI Copilot & Draft Story',
-        body: 'Open Agent to ask questions or click Draft Story next to Skills to build a Canvas storyboard automatically.'
+        body: 'Open Agent to chat with your data, or click Draft Story next to Skills to generate a Canvas storyboard automatically.'
+    },
+    {
+        id: 'skills-and-pinning',
+        selector: '#agent-skills-btn',
+        fallbackSelector: '#show-agent-btn',
+        title: 'Skills & pinning agent findings',
+        body: 'Activate Skills to enable specialized analysis tools, and use the pin button on any AI message or chart to send it straight to Canvas.'
+    },
+    {
+        id: 'security-settings',
+        selector: '#workspace-dropdown-btn',
+        title: 'Security & inference settings',
+        body: 'Open Workspace -> AI Model Settings to switch between server-based or browser-only inference for data security and BYOK keys.'
     }
 ];
 

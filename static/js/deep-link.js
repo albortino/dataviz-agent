@@ -323,21 +323,90 @@ export function compileExplorerIntent(intent = {}, datasetSchema = []) {
 }
 
 /**
+ * Summarize active sorts, filters, and groupings from a LineUp dump into readable chips
+ */
+export function summarizeLineupDump(dump, fallbackCols = []) {
+    const chips = [];
+    const rankings = Array.isArray(dump?.rankings) ? dump.rankings : (dump ? [dump] : []);
+    for (const ranking of rankings) {
+        if (!ranking || typeof ranking !== 'object') continue;
+        if (Array.isArray(ranking.sortCriteria)) {
+            for (const s of ranking.sortCriteria) {
+                const col = typeof s?.col === 'string' ? s.col : (s?.col?.desc?.column || s?.col?.desc?.label || '');
+                if (col) chips.push(`Sort: ${col} ${s.asc === false ? 'desc' : 'asc'}`);
+            }
+        }
+        if (Array.isArray(ranking.groupColumns)) {
+            for (const g of ranking.groupColumns) {
+                const col = typeof g === 'string' ? g : (g?.desc?.column || g?.desc?.label || '');
+                if (col) chips.push(`Group: ${col}`);
+            }
+        }
+        const cols = Array.isArray(ranking.columns) ? ranking.columns : [];
+        for (const c of cols) {
+            if (c && c.filter !== undefined && c.filter !== null && c.filter !== '') {
+                const col = c.desc?.column || c.desc?.label || c.id || '';
+                if (col) chips.push(`Filter: ${col}`);
+            }
+        }
+    }
+    const unique = [...new Set(chips)].slice(0, 5);
+    return unique.length > 0 ? unique : (Array.isArray(fallbackCols) ? fallbackCols.slice(0, 4) : []);
+}
+
+/**
+ * Summarize active Graphic-Walker chart mark and encodings into readable chips
+ */
+export function summarizeExplorerState(state, fallbackCols = []) {
+    const rawSpec = state?.spec ?? state;
+    const charts = Array.isArray(rawSpec) ? rawSpec : (rawSpec && typeof rawSpec === 'object' ? [rawSpec] : []);
+    const chips = [];
+    for (const chart of charts) {
+        if (!chart || typeof chart !== 'object') continue;
+        const geom = Array.isArray(chart.config?.geoms) ? chart.config.geoms[0] : null;
+        if (geom && geom !== 'auto') chips.push(`Mark: ${geom}`);
+        const enc = chart.encodings || {};
+        const addShelf = (label, arr) => {
+            if (!Array.isArray(arr)) return;
+            for (const f of arr) {
+                const name = f?.name || f?.fid || (typeof f === 'string' ? f : '');
+                if (name && !String(name).startsWith('gw_')) chips.push(`${label}: ${name}`);
+            }
+        };
+        addShelf('X', enc.columns);
+        addShelf('Y', enc.rows);
+        addShelf('Color', enc.color);
+        if (Array.isArray(enc.filters)) {
+            for (const flt of enc.filters) {
+                const name = flt?.name || flt?.fid || flt?.column;
+                if (name) chips.push(`Filter: ${name}`);
+            }
+        }
+    }
+    const unique = [...new Set(chips)].slice(0, 6);
+    return unique.length > 0 ? unique : (Array.isArray(fallbackCols) ? fallbackCols.slice(0, 4) : []);
+}
+
+/**
  * Build a portable Canvas view-link card capturing a Table or Explorer snapshot
  */
-export function buildViewLinkSnapshotCard({ targetView, title, description, chips, state }) {
+export function buildViewLinkSnapshotCard({ targetView, title, description, chips, state, previewRows }) {
     const view = targetView === 'table' ? 'table' : 'explorer';
+    const payload = {
+        targetView: view,
+        description: description || '',
+        ctaLabel: view === 'table' ? 'Open in Table' : 'Open in Explorer',
+        chips: chips || [],
+        stateKind: 'snapshot',
+        state
+    };
+    if (Array.isArray(previewRows) && previewRows.length > 0) {
+        payload.previewRows = previewRows.slice(0, 3);
+    }
     return {
         type: 'view-link',
         title: title || (view === 'table' ? 'Table Snapshot' : 'Explorer Snapshot'),
-        payload: {
-            targetView: view,
-            description: description || '',
-            ctaLabel: view === 'table' ? 'Open in Table' : 'Open in Explorer',
-            chips: chips || [],
-            stateKind: 'snapshot',
-            state
-        },
+        payload,
         source: {
             origin: 'user',
             timestamp: Date.now()
@@ -361,12 +430,27 @@ export async function hydrateViewLink(
         validationCols ? validateViewLink(card, validationCols).missingColumns : []
     );
 
+    const snap = payload.state ?? payload.snapshot;
+    const isSnapshot = payload.stateKind === 'snapshot' || Boolean(snap);
+
+    let explorerSpecToApply = null;
+    if (targetView === 'explorer') {
+        if (isSnapshot && snap) {
+            explorerSpecToApply = snap.spec || snap;
+        } else if (payload.intent) {
+            const { spec, skippedColumns } = compileExplorerIntent(payload.intent, datasetSchema || []);
+            skippedColumns.forEach(c => missingSet.add(c));
+            explorerSpecToApply = spec;
+        }
+        // Pre-seed pendingSpec before switching views so lazy GraphicWalker mount renders it directly without racing
+        if (explorerSpecToApply && explorerMgr && !explorerMgr.storeRef?.current) {
+            explorerMgr.pendingSpec = explorerSpecToApply;
+        }
+    }
+
     if (typeof switchToView === 'function') {
         await switchToView(viewKey);
     }
-
-    const snap = payload.state ?? payload.snapshot;
-    const isSnapshot = payload.stateKind === 'snapshot' || Boolean(snap);
 
     if (targetView === 'table') {
         if (isSnapshot && snap) {
@@ -379,16 +463,8 @@ export async function hydrateViewLink(
             const res = lineupMgr.applyIntentActions(payload.intent.actions);
             (res?.skippedColumns || []).forEach(c => missingSet.add(c));
         }
-    } else {
-        if (isSnapshot && snap) {
-            if (explorerMgr && typeof explorerMgr.importState === 'function') {
-                explorerMgr.importState(snap.spec ? snap : { spec: snap });
-            }
-        } else if (payload.intent && explorerMgr && typeof explorerMgr.importState === 'function') {
-            const { spec, skippedColumns } = compileExplorerIntent(payload.intent, datasetSchema || []);
-            skippedColumns.forEach(c => missingSet.add(c));
-            explorerMgr.importState({ spec });
-        }
+    } else if (explorerSpecToApply && explorerMgr && typeof explorerMgr.importState === 'function') {
+        explorerMgr.importState({ spec: explorerSpecToApply });
     }
 
     const missingColumns = [...missingSet];

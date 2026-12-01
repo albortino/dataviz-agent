@@ -28,7 +28,9 @@ import {
     buildViewLinkSnapshotCard,
     validateViewLink,
     countViewLinksReferencingColumn,
-    rewriteViewLinkColumn
+    rewriteViewLinkColumn,
+    summarizeLineupDump,
+    summarizeExplorerState
 } from './js/deep-link.js';
 import { DataViewManager } from './js/data-view-table.js';
 import { CohortDriverEngine } from './js/cohort-driver.js';
@@ -720,7 +722,7 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        const canPinView = currentActiveView === 'lineup' || currentActiveView === 'graphicwalker';
+        const canPinView = currentActiveView === 'lineup' || currentActiveView === 'graphic-walker' || currentActiveView === 'graphicwalker';
         pinViewToCanvasBtn?.classList.toggle('hidden', !canPinView);
 
 
@@ -2192,7 +2194,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!currentData || currentData.length === 0) return;
             const liveCols = getLiveColumns();
             const isTable = currentActiveView === 'lineup';
-            const isExplorer = currentActiveView === 'graphicwalker';
+            const isExplorer = currentActiveView === 'graphic-walker' || currentActiveView === 'graphicwalker';
             if (!isTable && !isExplorer) return;
 
             const state = isTable
@@ -2200,6 +2202,18 @@ document.addEventListener('DOMContentLoaded', () => {
                     ? lineupMgr.dumpState()
                     : (lineupInstance && typeof lineupInstance.dump === 'function' ? lineupInstance.dump() : null))
                 : graphicWalkerMgr.exportState();
+
+            const chips = isTable
+                ? summarizeLineupDump(state, liveCols)
+                : summarizeExplorerState(state, liveCols);
+            const previewCols = liveCols.slice(0, 4);
+            const previewRows = isTable
+                ? currentData.slice(0, 3).map(row => {
+                    const projected = {};
+                    for (const c of previewCols) projected[c] = row?.[c];
+                    return projected;
+                })
+                : null;
 
             const cardDetail = buildViewLinkSnapshotCard({
                 targetView: isTable ? 'table' : 'explorer',
@@ -2209,8 +2223,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 description: isTable
                     ? `Interactive table snapshot (${currentData.length.toLocaleString()} rows, ${liveCols.length} columns).`
                     : `Visual Explorer snapshot (${currentData.length.toLocaleString()} rows).`,
-                chips: liveCols.slice(0, 4),
-                state
+                chips,
+                state,
+                previewRows
             });
 
             if (cardDetail) {

@@ -551,7 +551,7 @@ body>header,
    ========================================================================== */
 
 .button,
-button:not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn) {
+button:not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn):not(.card-action-btn) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -571,12 +571,12 @@ button:not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):n
     white-space: nowrap;
 }
 
-button:not(.button):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn) {
+button:not(.button):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn):not(.card-action-btn) {
     height: var(--h-sm);
 }
 
 .button:hover:not(.primary):not(.ai-action-btn),
-button:not(.primary):not(.ai-action-btn):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn):hover {
+button:not(.primary):not(.ai-action-btn):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn):not(.card-action-btn):hover {
     background: #ffffff;
     border-color: var(--c-border-strong);
     color: var(--c-ink);
@@ -6571,10 +6571,19 @@ label.modal-section-label,
     border-color: var(--c-primary);
 }
 
+.canvas-card.card-view-link {
+    height: auto;
+    min-height: 0;
+}
+
 .canvas-card-view-link,
 .canvas-card.card-view-link .canvas-card-body {
     display: flex;
     flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    min-height: 0;
+    flex: 0 0 auto;
     gap: var(--s2);
     padding: 12px 14px;
     background: var(--c-surface);
@@ -6584,10 +6593,49 @@ label.modal-section-label,
 .canvas-view-link-body {
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
+    justify-content: flex-start;
     gap: var(--s2);
     width: 100%;
-    height: 100%;
+}
+
+.canvas-view-link-preview {
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-sm);
+    overflow: hidden;
+    background: var(--c-raised);
+}
+
+.canvas-view-link-preview table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-12);
+    font-variant-numeric: tabular-nums;
+    table-layout: fixed;
+}
+
+.canvas-view-link-preview th,
+.canvas-view-link-preview td {
+    padding: 4px 8px;
+    text-align: left;
+    border-bottom: 1px solid var(--c-border);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.canvas-view-link-preview th {
+    background: var(--c-raised);
+    color: var(--c-muted);
+    font-weight: var(--fw-semi);
+}
+
+.canvas-view-link-preview td {
+    background: var(--c-surface);
+    color: var(--c-ink);
+}
+
+.canvas-view-link-preview tbody tr:last-child td {
+    border-bottom: none;
 }
 
 .badge-view-link {
@@ -6597,6 +6645,9 @@ label.modal-section-label,
 }
 
 .canvas-view-link-open-btn {
+    gap: 6px;
+    height: var(--h-sm);
+    font-size: var(--fs-13);
     background: var(--c-surface);
     color: var(--c-primary);
     border: 1px solid var(--c-border-strong);
@@ -6653,7 +6704,7 @@ label.modal-section-label,
 }
 
 .canvas-view-link-actions {
-    margin-top: auto;
+    margin-top: 2px;
     display: flex;
     align-items: center;
     justify-content: flex-end;

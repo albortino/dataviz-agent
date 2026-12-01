@@ -290,8 +290,8 @@ export class CanvasManager {
             ? 'Text'
             : (isViewLink ? `${getViewLinkTargetLabel(cardData)} View` : (type === 'markdown' ? 'Note' : 'Insight Card'));
         const title = cardData.title || defaultTitle;
-        const defaultWidth = isText ? 320 : (isViewLink ? 460 : 440);
-        const defaultHeight = isText ? 160 : (isViewLink ? 168 : 320);
+        const defaultWidth = isText ? 320 : (isViewLink ? 420 : 440);
+        const defaultHeight = isText ? 160 : (isViewLink ? null : 320);
         const width = Number.isFinite(cardData.width) ? cardData.width : defaultWidth;
         const height = Number.isFinite(cardData.height) ? cardData.height : defaultHeight;
         const zIndex = Number.isFinite(cardData.zIndex) ? cardData.zIndex : ++this.nextZIndex;
@@ -311,7 +311,8 @@ export class CanvasManager {
             const viewW = this.container?.clientWidth || 800;
             const viewH = this.container?.clientHeight || 600;
             const centerWorldX = (-this.panX + viewW / 2) / this.currentScale - (width / 2);
-            const centerWorldY = (-this.panY + viewH / 2) / this.currentScale - (height / 2);
+            const estHeight = height || 200;
+            const centerWorldY = (-this.panY + viewH / 2) / this.currentScale - (estHeight / 2);
             const stagger = (count % 8) * 28;
             if (x === undefined) x = Math.round(centerWorldX + stagger);
             if (y === undefined) y = Math.round(centerWorldY + stagger);
@@ -706,61 +707,67 @@ export class CanvasManager {
                 const targetLabel = getViewLinkTargetLabel(card);
                 const desc = card.payload?.description || card.payload?.summary || card.payload?.subtitle || '';
                 const chips = extractViewLinkChips(card.payload);
+                const previewRows = Array.isArray(card.payload?.previewRows) ? card.payload.previewRows.slice(0, 3) : [];
 
                 const wrapper = document.createElement('div');
                 wrapper.className = 'canvas-view-link-body';
-                wrapper.style.display = 'flex';
-                wrapper.style.flexDirection = 'column';
-                wrapper.style.justifyContent = 'space-between';
-                wrapper.style.gap = 'var(--s2, 8px)';
-                wrapper.style.width = '100%';
-                wrapper.style.height = '100%';
 
                 if (desc) {
                     const descEl = document.createElement('p');
                     descEl.className = 'canvas-view-link-desc';
-                    descEl.style.margin = '0';
-                    descEl.style.fontSize = 'var(--fs-13)';
-                    descEl.style.color = 'var(--c-muted)';
-                    descEl.style.lineHeight = '1.4';
                     descEl.textContent = desc;
-                    descEl.innerHTML = escapeHtml(desc);
                     wrapper.appendChild(descEl);
                 }
 
                 const chipsEl = document.createElement('div');
                 chipsEl.className = `canvas-view-link-chips${chips.length === 0 ? ' hidden' : ''}`;
-                chipsEl.style.display = chips.length === 0 ? 'none' : 'flex';
-                chipsEl.style.flexWrap = 'wrap';
-                chipsEl.style.gap = '6px';
                 for (const chipText of chips) {
                     const chip = document.createElement('span');
                     chip.className = 'canvas-view-link-chip';
-                    chip.style.display = 'inline-flex';
-                    chip.style.alignItems = 'center';
-                    chip.style.padding = '2px 8px';
-                    chip.style.borderRadius = 'var(--r-full, 9999px)';
-                    chip.style.background = 'var(--c-raised)';
-                    chip.style.border = '1px solid var(--c-border)';
-                    chip.style.fontSize = 'var(--fs-12)';
-                    chip.style.color = 'var(--c-muted)';
                     chip.textContent = chipText;
                     chipsEl.appendChild(chip);
                 }
                 wrapper.appendChild(chipsEl);
 
+                if (previewRows.length > 0 && typeof previewRows[0] === 'object' && previewRows[0] !== null) {
+                    const cols = Object.keys(previewRows[0]).slice(0, 4);
+                    if (cols.length > 0) {
+                        const tableWrap = document.createElement('div');
+                        tableWrap.className = 'canvas-view-link-preview';
+                        const table = document.createElement('table');
+                        const thead = document.createElement('thead');
+                        const headTr = document.createElement('tr');
+                        for (const col of cols) {
+                            const th = document.createElement('th');
+                            th.textContent = col;
+                            headTr.appendChild(th);
+                        }
+                        thead.appendChild(headTr);
+                        table.appendChild(thead);
+
+                        const tbody = document.createElement('tbody');
+                        for (const row of previewRows) {
+                            const tr = document.createElement('tr');
+                            for (const col of cols) {
+                                const td = document.createElement('td');
+                                const val = row[col];
+                                td.textContent = val === null || val === undefined ? '—' : String(val);
+                                tr.appendChild(td);
+                            }
+                            tbody.appendChild(tr);
+                        }
+                        table.appendChild(tbody);
+                        tableWrap.appendChild(table);
+                        wrapper.appendChild(tableWrap);
+                    }
+                }
+
                 const actionRow = document.createElement('div');
                 actionRow.className = 'canvas-view-link-actions';
-                actionRow.style.display = 'flex';
-                actionRow.style.justifyContent = 'flex-end';
-                actionRow.style.marginTop = 'auto';
 
                 const openBtn = document.createElement('button');
                 openBtn.type = 'button';
                 openBtn.className = 'button canvas-view-link-open-btn';
-                openBtn.style.gap = '6px';
-                openBtn.style.height = 'var(--h-sm)';
-                openBtn.style.fontSize = 'var(--fs-13)';
                 const ctaLabel = card.payload?.ctaLabel || `Open in ${targetLabel}`;
                 openBtn.innerHTML = `<i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i><span>${escapeHtml(ctaLabel)}</span>`;
                 openBtn.addEventListener('pointerdown', (e) => e.stopPropagation());

@@ -200,6 +200,7 @@ export class GraphicWalkerManager {
      * Render or update dataset in GraphicWalker
      */
     async render(forcedData = null, initialSpec = null) {
+        if (this.isLoading) return;
         const rawData = forcedData || this.getData();
         if (!rawData || !Array.isArray(rawData) || rawData.length === 0) {
             return;
@@ -208,7 +209,7 @@ export class GraphicWalkerManager {
         const targetSpec = initialSpec || this.pendingSpec;
 
         // Avoid re-rendering if data reference, length, and spec haven't changed
-        if (this.hasRenderedData && this.lastDataRef === rawData && this.lastDataLength === rawData.length && !targetSpec) {
+        if (this.hasRenderedData && this.lastDataRef === rawData && this.lastDataLength === rawData.length && !initialSpec) {
             return;
         }
 
@@ -326,6 +327,7 @@ export class GraphicWalkerManager {
         if (this.storeRef && this.storeRef.current && typeof this.storeRef.current.importCode === 'function') {
             try {
                 this.storeRef.current.importCode(state.spec);
+                this.pendingSpec = null;
                 return;
             } catch (err) {
                 console.warn('Error applying spec to active Graphic-Walker store:', err);
