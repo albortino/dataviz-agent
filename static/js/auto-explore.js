@@ -3,29 +3,130 @@ import { runBrowserDirectAgent } from './browser-agent.js';
 const COL_WIDTH = 460;
 const GAP_X = 32;
 const GAP_Y = 16;
+const STORY_MARGIN = 80;
 const SUMMARY_HEIGHT = 180;
 const SUMMARY_GAP_BELOW = 24;
 const VEGA_HEIGHT = 300;
 const NARRATIVE_HEIGHT = 200;
 const VIEW_LINK_HEIGHT = 156;
+const START_X = 60;
 const START_Y = 60;
 
 /**
+ * Normalize a raw Vega-Lite spec (object or JSON string) for crisp rendering inside a Canvas card.
+ */
+function normalizeVegaSpec(rawSpec) {
+    let spec = rawSpec;
+    if (typeof spec === 'string') {
+        try {
+            spec = JSON.parse(spec);
+        } catch {
+            return null;
+        }
+    }
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
+    if (!spec.mark && !spec.layer && !spec.facet && !spec.hconcat && !spec.vconcat && !spec.concat) {
+        return null;
+    }
+    return {
+        $schema: 'https://vega.github.io/schema/vega-lite/v5.json',
+        width: 'container',
+        height: 220,
+        ...spec
+    };
+}
+
+function extractSectionSpecs(sec) {
+    if (!sec || typeof sec !== 'object') return [];
+    const rawList = [];
+    if (sec.vega_spec !== undefined && sec.vega_spec !== null) rawList.push(sec.vega_spec);
+    if (Array.isArray(sec.vega_specs)) rawList.push(...sec.vega_specs);
+    return rawList.map(normalizeVegaSpec).filter(Boolean);
+}
+
+/**
+ * Find a guaranteed non-overlapping free region on the Canvas for a storyboard block.
+ * Prefers open space to the right (aligned at START_Y) when the canvas is compact,
+ * or below existing content when the canvas is already wide.
+ */
+export function findFreeStoryboardOrigin(existingCards = [], storyWidth = COL_WIDTH, storyHeight = 700) {
+    const cardsList = Array.isArray(existingCards)
+        ? existingCards
+        : (existingCards instanceof Map ? Array.from(existingCards.values()) : []);
+
+    if (cardsList.length === 0) {
+        return { x: START_X, y: START_Y };
+    }
+
+    const boxes = cardsList.map((c) => {
+        const defaultW = c.type === 'shape' ? 120 : (c.type === 'text' ? 320 : 440);
+        const defaultH = c.type === 'shape' ? 120 : (c.type === 'view-link' ? 180 : (c.type === 'text' ? 160 : 320));
+        return {
+            x: Number.isFinite(c.x) ? c.x : 0,
+            y: Number.isFinite(c.y) ? c.y : 0,
+            w: Number.isFinite(c.width) ? c.width : (c.el?.offsetWidth || defaultW),
+            h: Number.isFinite(c.height) ? c.height : (c.el?.offsetHeight || defaultH)
+        };
+    });
+
+    const overlapsAny = (x, y, w, h) => boxes.some((b) => (
+        x < b.x + b.w + STORY_MARGIN &&
+        x + w + STORY_MARGIN > b.x &&
+        y < b.y + b.h + STORY_MARGIN &&
+        y + h + STORY_MARGIN > b.y
+    ));
+
+    const minX = Math.min(...boxes.map(b => b.x));
+    const minY = Math.min(...boxes.map(b => b.y));
+    const maxRight = Math.max(...boxes.map(b => b.x + b.w));
+    const maxBottom = Math.max(...boxes.map(b => b.y + b.h));
+    const existingSpanX = maxRight - minX;
+
+    const rightCandidate = { x: maxRight + STORY_MARGIN, y: START_Y };
+    const rightAlignedCandidate = { x: maxRight + STORY_MARGIN, y: minY };
+    const belowCandidate = { x: Math.max(START_X, minX), y: maxBottom + STORY_MARGIN };
+
+    const candidates = existingSpanX > 2000
+        ? [belowCandidate, rightCandidate, rightAlignedCandidate]
+        : [rightCandidate, belowCandidate, rightAlignedCandidate];
+
+    for (const pt of candidates) {
+        if (!overlapsAny(pt.x, pt.y, storyWidth, storyHeight)) {
+            return pt;
+        }
+    }
+
+    // Fallback guaranteed free slot to the right of all existing bounding boxes
+    return { x: maxRight + STORY_MARGIN, y: START_Y };
+}
+
+/**
  * Compute deterministic storyboard card positions on the Canvas.
- * Pure layout function: places a wide summary card on top and 1 column per section below.
+ * Pure layout function: places a wide summary card on top and 1 column per section below
+ * inside a guaranteed non-overlapping free region of the Canvas.
  */
 export function computeStoryboardLayout(existingCards = [], storyPayload = {}) {
     const cardsList = Array.isArray(existingCards)
         ? existingCards
         : (existingCards instanceof Map ? Array.from(existingCards.values()) : []);
 
-    const offsetX = cardsList.length > 0
-        ? Math.max(...cardsList.map(c => (c.x || 0) + (c.width || 440))) + 80
-        : 60;
-
     const sections = Array.isArray(storyPayload?.sections) ? storyPayload.sections : [];
     const colCount = Math.max(1, sections.length);
     const summaryWidth = Math.max(COL_WIDTH, colCount * COL_WIDTH + (colCount - 1) * GAP_X);
+
+    // Pre-calculate storyboard total height for accurate free-space placement
+    const sectionSpecs = sections.map(extractSectionSpecs);
+    const maxColHeight = sections.reduce((maxH, sec, idx) => {
+        if (!sec || typeof sec !== 'object') return maxH;
+        let h = sectionSpecs[idx].length * (VEGA_HEIGHT + GAP_Y) + NARRATIVE_HEIGHT;
+        if (sec.view_link && typeof sec.view_link === 'object') {
+            h += GAP_Y + VIEW_LINK_HEIGHT;
+        }
+        return Math.max(maxH, h);
+    }, NARRATIVE_HEIGHT);
+    const totalStoryHeight = SUMMARY_HEIGHT + SUMMARY_GAP_BELOW + maxColHeight;
+
+    const { x: offsetX, y: offsetY } = findFreeStoryboardOrigin(cardsList, summaryWidth, totalStoryHeight);
     const now = Date.now();
 
     const items = [
@@ -44,26 +145,30 @@ export function computeStoryboardLayout(existingCards = [], storyPayload = {}) {
             },
             coords: {
                 x: offsetX,
-                y: START_Y,
+                y: offsetY,
                 width: summaryWidth,
                 height: SUMMARY_HEIGHT
             }
         }
     ];
 
-    const sectionStartY = START_Y + SUMMARY_HEIGHT + SUMMARY_GAP_BELOW;
+    const sectionStartY = offsetY + SUMMARY_HEIGHT + SUMMARY_GAP_BELOW;
 
     sections.forEach((sec, idx) => {
         if (!sec || typeof sec !== 'object') return;
         const colX = offsetX + idx * (COL_WIDTH + GAP_X);
         let curY = sectionStartY;
 
-        if (sec.vega_spec && typeof sec.vega_spec === 'object') {
+        const specs = sectionSpecs[idx];
+        specs.forEach((spec, chartIdx) => {
+            const chartTitle = typeof spec.title === 'string'
+                ? spec.title
+                : (specs.length > 1 ? `${sec.title || `Section ${idx + 1}`} (${chartIdx + 1})` : (sec.title || `Chart ${idx + 1}`));
             items.push({
                 cardData: {
                     type: 'vega',
-                    title: typeof sec.vega_spec.title === 'string' ? sec.vega_spec.title : (sec.title || `Chart ${idx + 1}`),
-                    payload: { spec: sec.vega_spec },
+                    title: chartTitle,
+                    payload: { spec },
                     source: {
                         origin: 'agent',
                         datasetName: 'Auto-Explore',
@@ -73,7 +178,7 @@ export function computeStoryboardLayout(existingCards = [], storyPayload = {}) {
                 coords: { x: colX, y: curY, width: COL_WIDTH, height: VEGA_HEIGHT }
             });
             curY += VEGA_HEIGHT + GAP_Y;
-        }
+        });
 
         items.push({
             cardData: {
@@ -235,8 +340,8 @@ export class AutoExploreController {
         }, 1000);
 
         const userQuery = focus
-            ? `Auto-explore this dataset with focus on: ${focus}. Run targeted SQL and statistical checks, then call publish_canvas_story with 2-4 grounded sections.`
-            : 'Auto-explore this dataset. Run targeted SQL and statistical checks to uncover 2-4 key patterns, segments, or anomalies, then call publish_canvas_story.';
+            ? `Draft a visual data story on the Canvas with focus on: ${focus}. Run targeted SQL and statistical checks, then call publish_canvas_story with 2-4 grounded sections. Each section MUST include a valid Vega-Lite chart (vega_spec using exact schema column names) paired with a concise narrative insight.`
+            : 'Draft a visual data story on the Canvas. Run targeted SQL and statistical checks to uncover 2-4 key patterns, segments, distributions, or anomalies, then call publish_canvas_story with 2-4 sections where each section includes a valid Vega-Lite chart (vega_spec using exact schema column names) plus a concise narrative insight.';
 
         try {
             const activeSkills = Array.isArray(cfg.activeSkills) && cfg.activeSkills.length > 0

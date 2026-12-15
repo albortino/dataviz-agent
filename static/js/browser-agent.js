@@ -325,7 +325,7 @@ export const PUBLISH_CANVAS_STORY_TOOL = {
     type: 'function',
     function: {
         name: 'publish_canvas_story',
-        description: 'Publishes the synthesized data exploration story and visual findings onto the Canvas storyboard.',
+        description: 'Publishes a visual data exploration story onto free space on the Canvas storyboard. Must include multiple Vega-Lite charts (at least 2 across sections) paired with concise analytical narratives.',
         parameters: {
             type: 'object',
             properties: {
@@ -333,13 +333,21 @@ export const PUBLISH_CANVAS_STORY_TOOL = {
                 summary_markdown: { type: 'string', description: 'Executive summary markdown with key metrics and takeaways.' },
                 sections: {
                     type: 'array',
-                    description: 'Ordered analytical finding sections.',
+                    description: '2-4 ordered visual finding sections. Each analytical section should include a Vega-Lite chart (vega_spec) plus narrative.',
                     items: {
                         type: 'object',
                         properties: {
                             title: { type: 'string', description: 'Section heading or insight title.' },
-                            narrative: { type: 'string', description: 'Concise markdown narrative explaining the finding.' },
-                            vega_spec: { type: 'object', description: 'Optional Vega-Lite specification (omit data.values).' },
+                            narrative: { type: 'string', description: 'Concise markdown narrative explaining the finding with concrete numbers.' },
+                            vega_spec: {
+                                type: 'object',
+                                description: 'Vega-Lite v5 specification object with mark and encoding using exact schema column names (e.g. {"mark":"bar","encoding":{"x":{"field":"category","type":"nominal"},"y":{"aggregate":"sum","field":"revenue","type":"quantitative"}}}). Omit data.values to bind the full active dataset, or include small aggregated data.values from SQL.'
+                            },
+                            vega_specs: {
+                                type: 'array',
+                                description: 'Optional list of additional Vega-Lite specs when a section benefits from multiple charts.',
+                                items: { type: 'object' }
+                            },
                             view_link: {
                                 type: 'object',
                                 description: 'Optional deep link to open a configured Table or Explorer view.',
@@ -353,7 +361,7 @@ export const PUBLISH_CANVAS_STORY_TOOL = {
                                 required: ['targetView', 'label', 'intent']
                             }
                         },
-                        required: ['title', 'narrative']
+                        required: ['title', 'narrative', 'vega_spec']
                     }
                 }
             },
@@ -784,7 +792,7 @@ ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
 - For flow diagrams or process topologies, generate a Mermaid diagram in a \`\`\`mermaid ... \`\`\` code block.
 - You are running in direct browser mode without Python backend access. Do not call execute_python_code or write Python scripts.
 - DATASET MODIFICATIONS: If the user asks to derive a new column, invoke \`propose_column(column_name, sql_expression, description)\` to preview and confirm safely.
-${isAutoExplore ? '- AUTO-EXPLORE MODE: Run targeted SQL/statistical checks to uncover key patterns, then conclude by calling `publish_canvas_story` with a concise headline, summary_markdown, and grounded sections (each with optional vega_spec and view_link).' : '- Present direct, concise answers without redundant filler text.'}`;
+${isAutoExplore ? '- AUTO-EXPLORE / DRAFT STORY MODE: Run targeted SQL/statistical checks to uncover 2-4 distinct key patterns, segments, distributions, or relationships, then conclude by calling `publish_canvas_story`. Your story MUST include at least 2 distinct Vega-Lite charts (`vega_spec` with `mark`, `encoding`, and exact column names from the Schema above; omit `data.values` to bind the active dataset or include small aggregated `data.values` from your SQL results) paired with concise grounded narratives and optional `view_link` deep links.' : '- Present direct, concise answers without redundant filler text.'}`;
 
     let messages = [];
     if (Array.isArray(inputMessages) && inputMessages.length > 0) {
@@ -805,6 +813,7 @@ ${isAutoExplore ? '- AUTO-EXPLORE MODE: Run targeted SQL/statistical checks to u
     const tools = getActiveBrowserTools(activeSkills);
     const maxSteps = 10;
     let storyPayload = null;
+    let publishChartNudgeSent = false;
     let lastToolCallKey = null;
     const toolCallCounts = new Map();
 
@@ -941,12 +950,42 @@ ${isAutoExplore ? '- AUTO-EXPLORE MODE: Run targeted SQL/statistical checks to u
                         messages.push({ role: 'tool', tool_call_id: tc.id, content: errMsg });
                         continue;
                     }
+                    const normalizedSections = (hasValidSections ? funcArgs.sections : []).map((sec) => {
+                        if (!sec || typeof sec !== 'object') return sec;
+                        const copy = { ...sec };
+                        if (typeof copy.vega_spec === 'string') {
+                            try { copy.vega_spec = JSON.parse(copy.vega_spec); } catch { /* keep raw */ }
+                        }
+                        if (Array.isArray(copy.vega_specs)) {
+                            copy.vega_specs = copy.vega_specs.map((s) => {
+                                if (typeof s === 'string') {
+                                    try { return JSON.parse(s); } catch { return null; }
+                                }
+                                return s;
+                            }).filter(Boolean);
+                        }
+                        return copy;
+                    });
+                    const countValidSpec = (s) => Boolean(s && typeof s === 'object' && (s.mark || s.layer || s.facet || s.hconcat || s.vconcat || s.concat));
+                    const totalCharts = normalizedSections.reduce((acc, sec) => {
+                        if (!sec || typeof sec !== 'object') return acc;
+                        const single = countValidSpec(sec.vega_spec) ? 1 : 0;
+                        const multi = Array.isArray(sec.vega_specs) ? sec.vega_specs.filter(countValidSpec).length : 0;
+                        return acc + single + multi;
+                    }, 0);
+                    if (totalCharts < 2 && !isLastStep && !publishChartNudgeSent) {
+                        publishChartNudgeSent = true;
+                        const errMsg = `Validation Error: publish_canvas_story included only ${totalCharts} valid chart(s). Include at least 2 distinct Vega-Lite charts (vega_spec objects with mark and encoding using exact schema column names) across your sections, then call publish_canvas_story again.`;
+                        logs.push(`Step ${step + 1} [Canvas]: ${errMsg}`);
+                        messages.push({ role: 'tool', tool_call_id: tc.id, content: errMsg });
+                        continue;
+                    }
                     storyPayload = {
                         headline: String(funcArgs?.headline || 'Dataset Exploration Story'),
                         summary_markdown: String(funcArgs?.summary_markdown || ''),
-                        sections: hasValidSections ? funcArgs.sections : []
+                        sections: normalizedSections
                     };
-                    logs.push(`Step ${step + 1} [Canvas]: publish_canvas_story(${storyPayload.sections.length} sections)`);
+                    logs.push(`Step ${step + 1} [Canvas]: publish_canvas_story(${storyPayload.sections.length} sections, ${totalCharts} charts)`);
                     if (onProgress) {
                         onProgress({ step: step + 1, toolNames: 'publish_canvas_story', storyPayload });
                     }
