@@ -6,7 +6,7 @@
 
 import { aggregateValues, detectType, aggregateFlows } from './data-transform.js';
 import { formatSankeySyntax } from './spec-formatter.js';
-import { exportSvg, extractStandaloneSvg, bindCollapsibleSidebar, populateColumnSelects, CHART_CATEGORICAL } from './studio-utils.js';
+import { exportSvg, extractStandaloneSvg, bindSidebarToggle, populateColumnSelects, CHART_CATEGORICAL } from './studio-utils.js';
 
 export { CHART_CATEGORICAL };
 export const CHART_SINGLE = '#0072B2';
@@ -33,7 +33,6 @@ export class SankeyManager {
         // DOM Elements
         this.sidebar = document.getElementById('sankey-sidebar');
         this.collapseBtn = document.getElementById('sankey-collapse-btn');
-        this.expandBtn = document.getElementById('sankey-expand-btn');
         this.formatBtn = document.getElementById('sankey-format-btn');
         this.textEditor = document.getElementById('sankey-text-editor');
         this.sourceCol = document.getElementById('sankey-source-col');
@@ -54,23 +53,20 @@ export class SankeyManager {
         this.exportSvgBtn = document.getElementById('sankey-export-svg-btn');
         this.controlsSidebar = document.getElementById('sankey-controls-sidebar');
         this.controlsCollapseBtn = document.getElementById('sankey-controls-collapse-btn');
-        this.controlsExpandBtn = document.getElementById('sankey-controls-expand-btn');
         this.svg = d3.select('#sankey-svg');
         this.resizeTimeout = null;
         this.getDatasetName = options.getDatasetName || null;
     }
 
     init() {
-        this.leftSidebarToggle = bindCollapsibleSidebar({
+        this.leftSidebarToggle = bindSidebarToggle({
             sidebar: this.sidebar,
             collapseBtn: this.collapseBtn,
-            expandBtn: this.expandBtn,
             storageKey: 'sankey_sidebar_collapsed'
         });
-        this.controlsSidebarToggle = bindCollapsibleSidebar({
+        this.controlsSidebarToggle = bindSidebarToggle({
             sidebar: this.controlsSidebar,
             collapseBtn: this.controlsCollapseBtn,
-            expandBtn: this.controlsExpandBtn,
             storageKey: 'sankey_controls_collapsed'
         });
         if (window.innerWidth < 900) {
@@ -391,6 +387,54 @@ export class SankeyManager {
             .attr('class', d => `sankey-node${self.selectedNode && self.selectedNode.name === d.name ? ' selected' : ''}`)
             .attr('transform', d => `translate(${d.x0},${d.y0})`);
 
+        const selectNode = (d, nodeGroupEl) => {
+            self.selectedNode = d;
+            if (self.selectedColor) {
+                const c = getNodeColor(d);
+                self.selectedColor.value = /^#[0-9a-fA-F]{3}$/.test(c)
+                    ? `#${c[1]}${c[1]}${c[2]}${c[2]}${c[3]}${c[3]}`
+                    : c;
+            }
+            if (self.selectedNodeName) self.selectedNodeName.textContent = `(${d.name})`;
+            node.classed('selected', false);
+            d3.select(nodeGroupEl).classed('selected', true);
+        };
+
+        let raisedOnDrag = false;
+        const dragBehavior = d3.drag()
+            .clickDistance(4)
+            .subject((event, d) => ({ x: d.x0, y: d.y0 }))
+            .on('start', function () {
+                // Defer DOM reparenting until actual drag movement so click events are not cancelled
+                raisedOnDrag = false;
+            })
+            .on('drag', function (event, d) {
+                if (!raisedOnDrag) {
+                    this.parentNode.appendChild(this);
+                    raisedOnDrag = true;
+                }
+                const nodeH = d.y1 - d.y0;
+                const nodeW = d.x1 - d.x0;
+                d.x0 = Math.max(margin.left, Math.min(width - margin.right - nodeW, event.x));
+                d.x1 = d.x0 + nodeW;
+                d.y0 = Math.max(margin.top, Math.min(height - margin.bottom - nodeH, event.y));
+                d.y1 = d.y0 + nodeH;
+
+                const nodeEl = d3.select(this);
+                nodeEl.attr('transform', `translate(${d.x0},${d.y0})`);
+                nodeEl.select('text')
+                    .attr('x', d.x0 < width / 2 ? nodeW + 6 : -6)
+                    .attr('text-anchor', d.x0 < width / 2 ? 'start' : 'end');
+                sankeyGen.update(graph);
+                link.attr('d', d3.sankeyLinkHorizontal());
+            });
+
+        node.call(dragBehavior)
+            .on('click', function (event, d) {
+                event.stopPropagation();
+                selectNode(d, this);
+            });
+
         const rect = node.append('rect')
             .attr('height', d => Math.max(1, d.y1 - d.y0))
             .attr('width', d => d.x1 - d.x0)
@@ -398,33 +442,7 @@ export class SankeyManager {
             .attr('stroke', 'rgba(15,23,42,0.12)')
             .attr('stroke-width', 1)
             .attr('rx', 3)
-            .attr('ry', 3)
-            .call(d3.drag()
-                .subject(d => d)
-                .on('start', function () {
-                    this.parentNode.parentNode.appendChild(this.parentNode);
-                })
-                .on('drag', function (event, d) {
-                    const nodeH = d.y1 - d.y0;
-                    const nodeW = d.x1 - d.x0;
-                    d.x0 = Math.max(margin.left, Math.min(width - margin.right - nodeW, event.x));
-                    d.x1 = d.x0 + nodeW;
-                    d.y0 = Math.max(margin.top, Math.min(height - margin.bottom - nodeH, event.y));
-                    d.y1 = d.y0 + nodeH;
-
-                    d3.select(this.parentNode).attr('transform', `translate(${d.x0},${d.y0})`);
-                    sankeyGen.update(graph);
-                    link.attr('d', d3.sankeyLinkHorizontal());
-                })
-            )
-            .on('click', (event, d) => {
-                event.stopPropagation();
-                self.selectedNode = d;
-                if (self.selectedColor) self.selectedColor.value = getNodeColor(d);
-                if (self.selectedNodeName) self.selectedNodeName.textContent = `(${d.name})`;
-                node.classed('selected', false);
-                d3.select(event.currentTarget.parentNode).classed('selected', true);
-            });
+            .attr('ry', 3);
 
         rect.append('title')
             .text(d => `${d.name}\n${d.value.toLocaleString('en-US')}`);
@@ -573,20 +591,31 @@ export class SankeyManager {
 
         if (this.selectedColor) {
             this.selectedColor.addEventListener('input', (e) => {
-                if (this.selectedNode) {
-                    const color = e.target.value;
-                    this.customNodeColors[this.selectedNode.name] = color;
+                if (!this.selectedNode) return;
+                const nodeName = this.selectedNode.name;
+                const color = e.target.value;
+                this.customNodeColors[nodeName] = color;
 
+                if (this.textEditor) {
+                    const escapedName = nodeName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    const nodeLineRegex = new RegExp(`^\\s*:${escapedName}\\s+.*$`, 'm');
                     let text = this.textEditor.value;
-                    const nodeLineRegex = new RegExp(`^\\s*:${this.selectedNode.name}\\s+.*$`, 'm');
                     if (nodeLineRegex.test(text)) {
-                        text = text.replace(nodeLineRegex, `:${this.selectedNode.name} ${color}`);
+                        text = text.replace(nodeLineRegex, `:${nodeName} ${color}`);
                     } else {
-                        text += `\n:${this.selectedNode.name} ${color}`;
+                        text += (text && !text.endsWith('\n') ? '\n' : '') + `:${nodeName} ${color}`;
                     }
                     this.textEditor.value = text;
-                    this.renderChart();
                 }
+
+                // Update SVG colors in-place so dragged node positions are preserved
+                this.svg.selectAll('.sankey-node')
+                    .filter(d => d.name === nodeName)
+                    .select('rect')
+                    .attr('fill', color);
+                this.svg.selectAll('.sankey-link')
+                    .filter(d => d.source?.name === nodeName && !d.color)
+                    .attr('stroke', color);
             });
         }
 
@@ -627,7 +656,7 @@ export class SankeyManager {
                     detail: {
                         type: 'sankey',
                         title: 'Sankey Flow Diagram',
-                        payload: { svgString },
+                        payload: { svgString, state: this.exportState() },
                         source: { origin: 'sankey', datasetName: currentDatasetName, timestamp: Date.now() }
                     }
                 }));

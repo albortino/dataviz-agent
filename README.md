@@ -15,7 +15,7 @@
 
 ## Overview
 
-**Dataviz-Agent** bridges the gap between interactive browser-based visual data exploration and automated computational data science. All core visualizers run **100% in your browser** with zero mandatory data egress, while an integrated **ReAct Python Agent** handles complex statistical queries, data transformations, and custom plotting via Pandas, NumPy, Matplotlib, and Seaborn within an AST-sandboxed execution environment.
+**Dataviz-Agent** bridges the gap between interactive browser-based visual data exploration and automated computational data science. Organized as a streamlined **4-view visual workbench** (**Table**, **Charts/Studios**, **Insight Canvas**, and **AI Copilot**), all core visualizers and **DuckDB-Wasm** SQL analytics run **100% in your browser** with bundled offline fonts/icons and zero mandatory data egress. An integrated **ReAct AI Agent** handles SQL-first minimal-egress charting, Auto-Explore storyboarding, and complex statistical or ML modeling via Pandas, NumPy, Matplotlib, Seaborn, scikit-learn, and statsmodels inside an AST-sandboxed Python environment.
 
 ---
 
@@ -95,22 +95,28 @@ flowchart LR
 - **Pan, Zoom & Live Edit**: Full SVG pan/zoom canvas with syntax highlight editor, error recovery, and auto-beautification.
 - **Tabular Auto-Extraction**: Automatically derive entity relationships, process workflows, and hierarchical trees directly from CSV columns.
 
-### 6. AI-Assisted Analysis & Specialized Skills
-- **Conversational Analytics**: Ask questions in plain language (e.g., *"What is the correlation between revenue and ad spend by region?"*, *"Find outliers and plot a distribution"*).
-- **Sandboxed Python Code Execution**: The agent writes and executes Python code in real-time, computing metrics with Pandas / Numpy and rendering custom Matplotlib / Seaborn charts inline.
+### 6. Insight Canvas & Storyboarding
+*Powered by [D3.js](https://d3js.org/) & IndexedDB*
+- **Infinite 2D Spatial Workspace**: Pan, zoom, tidy-grid, and fit-all across an interactive whiteboard for assembling analytical narratives.
+- **Pin Anything & Bidirectional View Links**: Pin Vega-Lite, Mermaid, Sankey, Plot, and AI charts directly onto the canvas, or pin compact **View Link** cards capturing live LineUp/studio state with one-click deep-linking back to the source view.
+- **Sticky Notes & Transformable Shapes**: Add Obsidian-style shaded sticky notes alongside 2D shapes (rectangle, circle, triangle) and linear connectors (arrow, line) with visible 8-point rotation-aware scaling, free 360° rotation (`Shift` 15° snap), and 2D endpoint dragging.
+- **Session & Report Export**: Persist sessions and export shareable analytical storyboards via the built-in Report Exporter.
+
+### 7. AI-Assisted Analysis, Auto-Explore & Specialized Skills
+- **Conversational Analytics & Multi-Chat History**: Ask questions in plain language (e.g., *"What is the correlation between revenue and ad spend by region?"*, *"Find outliers and plot a distribution"*) with full multi-chat history persisted in browser IndexedDB.
+- **Auto-Explore & Draft Story**: Automatically scan a dataset from multiple analytical angles and batch-publish charts and narrative takeaways straight to the Insight Canvas.
+- **SQL-First Minimal-Egress Charting**: Uses **DuckDB-Wasm** in the browser to aggregate and project only the data required for charts, keeping raw row-level data local.
+- **Sandboxed Python & ML Modeling**: Executes Python code in an AST-sandboxed runtime with Pandas, NumPy, Matplotlib, Seaborn, `scikit-learn`, and `statsmodels` for regressions, clustering, forecasting, and custom plots.
 - **Bi-Directional Chart Synchronization**: Open any AI-generated Vega-Lite or Mermaid chart directly into its visual studio editor with one click; refine the visual specification interactively and sync it back to the agent conversation.
 - **Specialized Analytical Skills**:
   - **Executive Narrative**: Formats findings into structured Minto Pyramid decision memos (Bottom-Line Up Front, MECE driver decomposition, and prioritized action matrix).
   - **Predictive Forecast & Anomalies**: Projects future metric trends with 95% statistical confidence corridors and flags anomaly thresholds.
   - **Data Health Audit**: Performs pre-flight integrity screens for missingness, skew, high cardinality, and identifier columns.
 - **Transparent ReAct Loop**: View the agent's full reasoning chain (**Thought ➔ Action ➔ Observation ➔ Final Answer**).
-- **Hybrid Speed Optimization**: Employs client-side data tools for instantaneous answers to standard statistical queries, falling back to server-side Python execution for complex analytical requests.
 
-### 7. Flexible Data Ingestion & Transformation
-- **File Upload**: Upload standard `.csv` or `.tsv` files.
-- **Clipboard Paste**: Paste tabular data directly from Excel, Google Sheets, or CSV text.
-- **Built-in Demo Datasets**: Explore this tool with curated sample datasets.
-- **In-Browser Transformations**: Type casting, missing value handling, column renaming, and filtering.
+### 8. Flexible Data Ingestion & Power-Query Data View
+- **File Upload & Clipboard Paste**: Upload `.csv` / `.tsv` files, paste tabular data from Excel or Google Sheets, or start with built-in demo datasets and the interactive first-user tutorial overlay.
+- **Power-Query-Inspired Data View Modal**: Inspect schemas, filter, cast types, handle missing values, rename columns, and author computed columns with DuckDB SQL expressions or the built-in **AI Column Assistant**.
 
 ---
 
@@ -118,14 +124,15 @@ flowchart LR
 
 Dataviz-Agent offers a flexible AI architecture. You can configure global server-wide credentials or let individual users provide their own keys in the in-browser **AI Settings** modal (keys are stored safely in browser `localStorage`).
 
-Supported provider presets include:
-- **DeepSeek Flash** (`https://api.deepseek.com`)
-- **Azure OpenAI** (`https://<resource>.openai.azure.com`) — supports **Direct Browser Connection** for private VPN endpoints
-- **OpenAI GPT-5.6 Terra / GPT-4o** (`https://api.openai.com/v1`)
-- **Google Gemini Flash** (`https://generativelanguage.googleapis.com/v1beta/openai/`)
-- **Anthropic Claude Sonnet** (`https://api.anthropic.com/v1`)
-- **Local Ollama** (`http://localhost:11434/v1`)
-- **OpenRouter Gateway** (`https://openrouter.ai/api/v1`)
+Supported provider presets include (with live model catalog autocomplete via `/models/catalog` and graceful offline fallback):
+- **OpenAI** (`https://api.openai.com/v1`) — default preset
+- **Anthropic** (`https://api.anthropic.com/v1`) — native Messages API support
+- **Google Gemini** (`https://generativelanguage.googleapis.com/v1beta/openai/`)
+- **DeepSeek** (`https://api.deepseek.com`)
+- **OpenRouter** (`https://openrouter.ai/api/v1`)
+- **Azure OpenAI** (`https://<your-resource>.openai.azure.com`) — supports **Direct Browser Connection** for private VPN endpoints
+- **Groq** (`https://api.groq.com/openai/v1`), **Mistral AI** (`https://api.mistral.ai/v1`), **xAI (Grok)** (`https://api.x.ai/v1`), **Together AI** (`https://api.together.xyz/v1`)
+- **Ollama (Self-Hosted)** (`http://localhost:11434/v1`) — for local/private deployments
 
 > [!NOTE]
 > **Direct Browser Connection (VPN / Private Azure endpoints):** If your Azure OpenAI or LLM endpoint is behind a private corporate VPN and not reachable from the backend server, enable "Direct Browser Connection" in the Settings modal. In this mode, the ReAct agent runs directly in your browser, running analytical queries via DuckDB-Wasm and rendering interactive Vega-Lite & Mermaid diagrams.
@@ -153,8 +160,8 @@ Open [http://localhost:8000](http://localhost:8000) in your browser.
 ```bash
 docker run -d --name dataviz-agent -p 8000:8000 \
   -e LLM_API_KEY="your-api-key" \
-  -e LLM_BASE_URL="https://api.deepseek.com" \
-  -e LLM_MODEL="deepseek-flash" \
+  -e LLM_BASE_URL="https://api.openai.com/v1" \
+  -e LLM_MODEL="gpt-4o" \
   dataviz-agent
 ```
 
@@ -194,7 +201,8 @@ uvicorn src.main:app --host localhost --port 8000 --reload
 | **Granular Point-Level Analysis (Up to 100k rows)** | **SandDance** | 3D unit visualization where every row remains an interactive tangible particle. |
 | **Process, Budget, or Funnel Flow** | **Sankey** | Interactive multi-stage flow mapping with customizable curvature and alignment. |
 | **Architecture & Entity Relationships** | **Mermaid** | Live code-to-diagram generation with SVG pan/zoom and auto-extraction from tabular data. |
-| **Complex Math, Outliers, or Custom Modeling** | **AI Agent** | Sandboxed Python engine running Pandas, NumPy, Matplotlib, and Seaborn. |
+| **Storyboarding & Synthesis** | **Insight Canvas** | Spatial whiteboard with pinned charts, View Links, sticky notes, and transformable shapes. |
+| **Complex Math, Outliers, or ML Modeling** | **AI Copilot** | DuckDB-Wasm SQL-first queries plus sandboxed Python (`Pandas`, `NumPy`, `scikit-learn`, `statsmodels`). |
 
 ### 2. Dataset Sizing & Performance Optimization
 
@@ -237,9 +245,9 @@ Dataviz-Agent is designed to be lightweight and simple to self-host on everythin
 
 ## Tech Stack
 
-- **Backend**: [FastAPI](https://fastapi.tiangolo.com/), [Uvicorn](https://www.uvicorn.org/), [Pandas](https://pandas.pydata.org/), [NumPy](https://numpy.org/), [Matplotlib](https://matplotlib.org/), [Seaborn](https://seaborn.pydata.org/), [OpenAI Python SDK](https://github.com/openai/openai-python)
-- **Frontend**: Vanilla Modern JavaScript (ES6+), CSS3 with Design Tokens, Semantic HTML5
-- **Visualization Libraries**: [LineUp.js](https://lineup.js.org/), [Graphic-Walker](https://github.com/Kanaries/graphic-walker), [SandDance](https://microsoft.github.io/SandDance/), [D3.js / d3-sankey](https://d3js.org/), [Mermaid.js](https://mermaid.js.org/), [Panzoom](https://github.com/timmywil/panzoom)
+- **Backend**: [FastAPI](https://fastapi.tiangolo.com/), [Uvicorn](https://www.uvicorn.org/), [Pandas](https://pandas.pydata.org/), [NumPy](https://numpy.org/), [Matplotlib](https://matplotlib.org/), [Seaborn](https://seaborn.pydata.org/), [scikit-learn](https://scikit-learn.org/), [statsmodels](https://www.statsmodels.org/), [OpenAI Python SDK](https://github.com/openai/openai-python)
+- **Frontend & Local Data Engine**: Vanilla Modern JavaScript (ES6+), [DuckDB-Wasm](https://duckdb.org/docs/api/wasm/overview.html), IndexedDB, CSS3 Design Tokens, Offline-Bundled Font Awesome & Fonts
+- **Visualization Libraries**: [LineUp.js](https://lineup.js.org/), [Graphic-Walker](https://github.com/Kanaries/graphic-walker), [SandDance](https://microsoft.github.io/SandDance/), [Vega-Lite](https://vega.github.io/vega-lite/), [D3.js / d3-sankey](https://d3js.org/), [Mermaid.js](https://mermaid.js.org/), [Panzoom](https://github.com/timmywil/panzoom)
 
 ---
 

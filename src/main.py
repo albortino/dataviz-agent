@@ -5,13 +5,15 @@ from pydantic import BaseModel
 from typing import Optional, List, Any
 import pandas as pd
 import os
+import json
+import time
 import requests
 import re
 
 try:
     from src.agent import ReActAgent
     from src.agent_skills import list_skills
-    from src.tools import execute_python_code
+    from src.sandbox import execute_python_code
 except ImportError:
     from agent import ReActAgent
     try:
@@ -20,7 +22,7 @@ except ImportError:
         def list_skills():
             return []
     try:
-        from tools import execute_python_code
+        from sandbox import execute_python_code
     except ImportError:
         execute_python_code = None
 
@@ -40,8 +42,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-DEFAULT_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.deepseek.com")
-DEFAULT_MODEL_NAME = os.getenv("LLM_MODEL", "deepseek-flash")
+DEFAULT_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
+DEFAULT_MODEL_NAME = os.getenv("LLM_MODEL", "")
 DEFAULT_API_KEY = os.getenv("LLM_API_KEY") or ""
 DEFAULT_API_VERSION = os.getenv("AZURE_OPENAI_API_VERSION", os.getenv("LLM_API_VERSION", "2024-10-21"))
 
@@ -64,9 +66,81 @@ class ValidateKeyRequest(BaseModel):
     model: Optional[str] = None
     api_version: Optional[str] = None
 
+class CompleteRequest(BaseModel):
+    prompt: str
+    data: Optional[List[Any]] = None
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+    api_version: Optional[str] = None
+
 class ExecuteCodeRequest(BaseModel):
     code: str
     data: Optional[List[Any]] = None
+
+def _build_provider_request(
+    api_key: str,
+    base_url: str,
+    model_name: str,
+    api_version: Optional[str],
+    messages: List[dict],
+    max_tokens: Optional[int] = None,
+    temperature: Optional[float] = None,
+    system_prompt: Optional[str] = None,
+):
+    """Normalizes URL, headers, and payload across Azure OpenAI, Anthropic, and OpenAI-compatible providers."""
+    clean_url = (base_url or "").rstrip("/")
+    if clean_url and not clean_url.startswith("http://") and not clean_url.startswith("https://"):
+        clean_url = f"https://{clean_url}"
+
+    is_azure = "openai.azure.com" in clean_url or "azure.com" in clean_url
+    if is_azure:
+        clean_endpoint = re.sub(r"/openai(/.*)?$", "", clean_url)
+        ver = api_version or DEFAULT_API_VERSION or "2024-10-21"
+        target_url = f"{clean_endpoint}/openai/deployments/{model_name}/chat/completions?api-version={ver}"
+        headers = {"api-key": api_key, "Content-Type": "application/json"}
+        payload = {"messages": messages}
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+        if temperature is not None:
+            payload["temperature"] = temperature
+        return "azure", target_url, headers, payload
+
+    if "anthropic.com" in clean_url:
+        target_url = (
+            clean_url
+            if clean_url.endswith("/messages")
+            else (f"{clean_url}/messages" if clean_url.endswith("/v1") else f"{clean_url}/v1/messages")
+        )
+        headers = {
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json"
+        }
+        non_system = [m for m in messages if m.get("role") != "system"]
+        sys_parts = [system_prompt] if system_prompt else [m.get("content", "") for m in messages if m.get("role") == "system" and m.get("content")]
+        payload = {
+            "model": model_name,
+            "messages": non_system,
+            "max_tokens": max_tokens or 4096
+        }
+        if sys_parts:
+            payload["system"] = "\n\n".join(sys_parts)
+        if temperature is not None:
+            payload["temperature"] = temperature
+        return "anthropic", target_url, headers, payload
+
+    endpoint = clean_url.rstrip("/")
+    target_url = f"{endpoint}/chat/completions" if not endpoint.endswith("/chat/completions") else endpoint
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    payload = {"model": model_name, "messages": messages}
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+    if temperature is not None:
+        payload["temperature"] = temperature
+    return "openai", target_url, headers, payload
 
 def check_credentials_validity(api_key: str, base_url: str, model_name: str, api_version: str = None) -> dict:
     api_key = (api_key or "").strip()
@@ -82,31 +156,15 @@ def check_credentials_validity(api_key: str, base_url: str, model_name: str, api
         }
 
     try:
-        is_azure = "openai.azure.com" in base_url or "azure.com" in base_url
-        if is_azure:
-            clean_endpoint = re.sub(r"/openai(/.*)?$", "", base_url)
-            ver = api_version or DEFAULT_API_VERSION or "2024-10-21"
-            test_url = f"{clean_endpoint}/openai/deployments/{model_name}/chat/completions?api-version={ver}"
-            headers = {"api-key": api_key, "Content-Type": "application/json"}
-            payload = {"messages": [{"role": "user", "content": "ping"}], "max_tokens": 1}
-            resp = requests.post(test_url, headers=headers, json=payload, timeout=6.0)
-        elif "anthropic.com" in base_url:
-            test_url = f"{base_url}/messages" if base_url.endswith("/v1") else f"{base_url}/v1/messages"
-            headers = {
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-                "Content-Type": "application/json"
-            }
-            payload = {"model": model_name, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1}
-            resp = requests.post(test_url, headers=headers, json=payload, timeout=6.0)
-        else:
-            endpoint = base_url.rstrip("/")
-            test_url = f"{endpoint}/chat/completions" if not endpoint.endswith("/chat/completions") else endpoint
-            headers = {"Content-Type": "application/json"}
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            payload = {"model": model_name, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1}
-            resp = requests.post(test_url, headers=headers, json=payload, timeout=6.0)
+        _, test_url, headers, payload = _build_provider_request(
+            api_key=api_key,
+            base_url=base_url,
+            model_name=model_name,
+            api_version=api_version,
+            messages=[{"role": "user", "content": "ping"}],
+            max_tokens=1,
+        )
+        resp = requests.post(test_url, headers=headers, json=payload, timeout=6.0)
 
         if 200 <= resp.status_code < 300 or resp.status_code == 400:
             return {"valid": True, "model": model_name, "provider_url": base_url}
@@ -138,7 +196,7 @@ def check_credentials_validity(api_key: str, base_url: str, model_name: str, api
     except requests.exceptions.Timeout:
         return {
             "valid": False,
-            "error": "Timeout after 2s",
+            "error": "Timeout after 6s",
             "model": model_name
         }
     except requests.exceptions.ConnectionError:
@@ -154,14 +212,14 @@ def check_credentials_validity(api_key: str, base_url: str, model_name: str, api
 @app.get("/health")
 def health():
     has_server_config = bool(os.getenv("LLM_API_KEY") and (os.getenv("LLM_BASE_URL") or os.getenv("LLM_MODEL")))
-    server_status = check_credentials_validity(DEFAULT_API_KEY, DEFAULT_BASE_URL, DEFAULT_MODEL_NAME) if (DEFAULT_API_KEY or "localhost" in DEFAULT_BASE_URL or "127.0.0.1" in DEFAULT_BASE_URL) else {"valid": False}
+    is_local = "localhost" in DEFAULT_BASE_URL or "127.0.0.1" in DEFAULT_BASE_URL
     return {
         "status": "healthy",
         "provider_url": DEFAULT_BASE_URL,
         "default_model": DEFAULT_MODEL_NAME,
         "has_server_key": bool(DEFAULT_API_KEY),
         "has_server_config": has_server_config,
-        "server_settings_valid": server_status.get("valid", False)
+        "server_settings_valid": bool(DEFAULT_API_KEY or is_local)
     }
 
 @app.post("/validate_key")
@@ -184,50 +242,148 @@ def validate_key(request: ValidateKeyRequest):
 
 PROVIDER_PRESETS = [
     {
-        "id": "deepseek-flash",
-        "name": "DeepSeek Flash",
-        "model": "deepseek-flash",
-        "base_url": "https://api.deepseek.com",
+        "id": "openai",
+        "name": "OpenAI",
+        "model": "",
+        "base_url": "https://api.openai.com/v1",
+        "catalog_id": "openai",
+        "placeholder": "e.g. gpt-4o, o3-mini",
         "default": True
+    },
+    {
+        "id": "anthropic",
+        "name": "Anthropic",
+        "model": "",
+        "base_url": "https://api.anthropic.com/v1",
+        "catalog_id": "anthropic",
+        "placeholder": "e.g. claude-sonnet-4-5"
+    },
+    {
+        "id": "google",
+        "name": "Google Gemini",
+        "model": "",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "catalog_id": "google",
+        "placeholder": "e.g. gemini-2.5-flash"
+    },
+    {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "model": "",
+        "base_url": "https://api.deepseek.com",
+        "catalog_id": "deepseek",
+        "placeholder": "e.g. deepseek-chat, deepseek-reasoner"
+    },
+    {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "model": "",
+        "base_url": "https://openrouter.ai/api/v1",
+        "catalog_id": "openrouter",
+        "placeholder": "e.g. openrouter/auto"
     },
     {
         "id": "azure-openai",
         "name": "Azure OpenAI",
-        "model": "gpt-4o",
+        "model": "",
         "base_url": "https://<your-resource>.openai.azure.com",
-        "api_version": "2024-10-21"
+        "api_version": "2024-10-21",
+        "catalog_id": "azure",
+        "placeholder": "Your Azure deployment name"
     },
     {
-        "id": "openai-gpt56-terra",
-        "name": "OpenAI GPT-5.6 Terra",
-        "model": "gpt-5.6-terra",
-        "base_url": "https://api.openai.com/v1"
+        "id": "groq",
+        "name": "Groq",
+        "model": "",
+        "base_url": "https://api.groq.com/openai/v1",
+        "catalog_id": "groq",
+        "placeholder": "e.g. llama-3.3-70b-versatile"
     },
     {
-        "id": "gemini-flash",
-        "name": "Google Gemini Flash",
-        "model": "gemini-3.8-flash",
-        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/"
+        "id": "mistral",
+        "name": "Mistral AI",
+        "model": "",
+        "base_url": "https://api.mistral.ai/v1",
+        "catalog_id": "mistral",
+        "placeholder": "e.g. mistral-large-latest"
     },
     {
-        "id": "anthropic-sonnet",
-        "name": "Anthropic Claude Sonnet",
-        "model": "claude-sonnet-5",
-        "base_url": "https://api.anthropic.com/v1"
+        "id": "xai",
+        "name": "xAI (Grok)",
+        "model": "",
+        "base_url": "https://api.x.ai/v1",
+        "catalog_id": "xai",
+        "placeholder": "e.g. grok-3"
+    },
+    {
+        "id": "together",
+        "name": "Together AI",
+        "model": "",
+        "base_url": "https://api.together.xyz/v1",
+        "catalog_id": "togetherai",
+        "placeholder": "e.g. meta-llama/Llama-3.3-70B-Instruct-Turbo"
     },
     {
         "id": "ollama-local",
-        "name": "Ollama Local",
+        "name": "Ollama (Self-Hosted)",
         "model": "",
-        "base_url": "http://localhost:11434/v1"
-    },
-    {
-        "id": "openrouter",
-        "name": "OpenRouter Gateway",
-        "model": "openrouter/auto",
-        "base_url": "https://openrouter.ai/api/v1"
+        "base_url": "http://localhost:11434/v1",
+        "catalog_id": "",
+        "placeholder": "e.g. llama3.2, qwen2.5",
+        "notice": "Self-hosted only: Ollama does not run on this server. Requires your own Ollama instance (use Direct Browser mode if local)."
     }
 ]
+
+_MODEL_CATALOG_CACHE = {"data": None, "fetched_at": 0.0}
+_MODEL_CATALOG_TTL_SECONDS = 6 * 3600
+
+
+def _get_public_model_catalog() -> dict:
+    """Fetches and caches the public models.dev catalog with graceful offline fallback."""
+    now = time.time()
+    if _MODEL_CATALOG_CACHE["data"] is not None and (now - _MODEL_CATALOG_CACHE["fetched_at"]) < _MODEL_CATALOG_TTL_SECONDS:
+        return _MODEL_CATALOG_CACHE["data"]
+    try:
+        resp = requests.get("https://models.dev/api.json", timeout=5)
+        if resp.ok:
+            data = resp.json()
+            if isinstance(data, dict):
+                _MODEL_CATALOG_CACHE["data"] = data
+                _MODEL_CATALOG_CACHE["fetched_at"] = now
+                return data
+    except Exception:
+        pass
+    return _MODEL_CATALOG_CACHE["data"] or {}
+
+
+@app.get("/models/catalog")
+def models_catalog(provider: str = ""):
+    """Returns up-to-date model IDs for a provider from the public models.dev catalog."""
+    preset = next((p for p in PROVIDER_PRESETS if p["id"] == provider), None)
+    catalog_id = preset.get("catalog_id", "") if preset else provider
+    if not catalog_id:
+        return {"provider": provider, "models": []}
+
+    catalog = _get_public_model_catalog()
+    provider_entry = catalog.get(catalog_id)
+    if not isinstance(provider_entry, dict):
+        return {"provider": provider, "models": []}
+
+    raw_models = provider_entry.get("models") or {}
+    items = []
+    for model_id, info in raw_models.items():
+        if not isinstance(info, dict):
+            continue
+        items.append({
+            "id": model_id,
+            "name": info.get("name") or model_id,
+            "release_date": info.get("release_date") or ""
+        })
+    items.sort(key=lambda m: (m["release_date"], m["id"]), reverse=True)
+    return {
+        "provider": provider,
+        "models": [{"id": m["id"], "name": m["name"]} for m in items]
+    }
 
 @app.get("/models")
 def models():
@@ -235,8 +391,8 @@ def models():
     has_server_config = bool(
         os.getenv("LLM_API_KEY") and (os.getenv("LLM_BASE_URL") or os.getenv("LLM_MODEL"))
     )
-    server_status = check_credentials_validity(DEFAULT_API_KEY, DEFAULT_BASE_URL, DEFAULT_MODEL_NAME) if (DEFAULT_API_KEY or "localhost" in DEFAULT_BASE_URL or "127.0.0.1" in DEFAULT_BASE_URL) else {"valid": False}
-    
+    is_local = "localhost" in DEFAULT_BASE_URL or "127.0.0.1" in DEFAULT_BASE_URL
+
     presets = []
     for p in PROVIDER_PRESETS:
         item = dict(p)
@@ -250,7 +406,7 @@ def models():
         "has_server_key": bool(DEFAULT_API_KEY),
         "has_server_config": has_server_config,
         "default_preset": "custom" if has_server_config else "deepseek-flash",
-        "server_settings_valid": server_status.get("valid", False),
+        "server_settings_valid": bool(DEFAULT_API_KEY or is_local),
         "presets": presets
     }
 
@@ -290,6 +446,84 @@ def chat(request: ChatRequest):
         return result
     except Exception as e:
         raise HTTPException(500, f"Agent error: {str(e)}")
+
+@app.post("/complete")
+def complete(request: CompleteRequest):
+    """Single-shot tool-free completion endpoint for Vega/Mermaid AI generators."""
+    if not request.prompt or not request.prompt.strip():
+        raise HTTPException(400, "No prompt provided")
+
+    api_key = (request.api_key or "").strip() or DEFAULT_API_KEY
+    base_url = (request.base_url or "").strip() or DEFAULT_BASE_URL
+    model_name = (request.model or "").strip() or DEFAULT_MODEL_NAME
+    api_version = (request.api_version or "").strip() or DEFAULT_API_VERSION
+
+    if not api_key and "localhost" not in base_url and "127.0.0.1" not in base_url:
+        raise HTTPException(
+            status_code=401,
+            detail="No API Key provided. Please configure your API key in Settings or server environment variables."
+        )
+
+    sample_rows = request.data[:20] if isinstance(request.data, list) else []
+    user_prompt = request.prompt
+    if sample_rows:
+        user_prompt = f"{request.prompt}\n\nSample rows ({len(sample_rows)}):\n{json.dumps(sample_rows, default=str)}"
+
+    system_instruction = "You are a concise data visualization code generator. Follow all formatting instructions strictly."
+    provider, target_url, headers, payload = _build_provider_request(
+        api_key=api_key,
+        base_url=base_url,
+        model_name=model_name,
+        api_version=api_version,
+        messages=[
+            {"role": "system", "content": system_instruction},
+            {"role": "user", "content": user_prompt},
+        ],
+        max_tokens=4096,
+        temperature=0.1,
+        system_prompt=system_instruction,
+    )
+
+    try:
+        resp = requests.post(target_url, headers=headers, json=payload, timeout=45.0)
+    except requests.exceptions.Timeout:
+        raise HTTPException(504, "LLM request timed out after 45s.")
+    except requests.exceptions.RequestException as e:
+        raise HTTPException(502, f"Upstream provider request failed: {str(e)}")
+
+    if resp.status_code in (401, 403):
+        try:
+            err_json = resp.json()
+            err_detail = err_json.get("error", {}).get("message") or err_json.get("detail") or resp.reason
+        except Exception:
+            err_detail = resp.text[:200] or f"Authentication failed ({resp.status_code})"
+        raise HTTPException(status_code=resp.status_code, detail=err_detail)
+
+    if not (200 <= resp.status_code < 300):
+        err_text = resp.text[:200] if resp.text else f"Status code {resp.status_code}"
+        raise HTTPException(502, f"Provider error ({resp.status_code}): {err_text}")
+
+    try:
+        data = resp.json()
+    except Exception:
+        raise HTTPException(502, "Provider returned invalid JSON.")
+
+    if provider == "anthropic":
+        blocks = data.get("content") if isinstance(data, dict) else None
+        answer = "".join(
+            block.get("text", "")
+            for block in (blocks or [])
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+    else:
+        choices = data.get("choices") if isinstance(data, dict) else None
+        message = choices[0].get("message") if (isinstance(choices, list) and choices) else None
+        answer = (message or {}).get("content", "")
+
+    if not answer or not str(answer).strip():
+        raise HTTPException(502, "Provider returned an empty completion.")
+
+    return {"answer": str(answer)}
 
 @app.post("/execute_code")
 def execute_code_endpoint(request: ExecuteCodeRequest):
@@ -353,6 +587,11 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR, html=True), name="static"
 
 @app.get("/")
 def root():
+    from fastapi.responses import FileResponse
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+
+@app.get("/welcome")
+def welcome():
     from fastapi.responses import FileResponse
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 

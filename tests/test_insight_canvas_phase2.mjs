@@ -1,243 +1,9 @@
 import assert from 'node:assert/strict';
+import { MockElement, MockDocument, MockCustomEvent } from './helpers/mock-dom.mjs';
 
 // ---------------------------------------------------------
-// Mock Minimal DOM Environment for Canvas Testing
+// Mock D3 & Canvas Test Setup
 // ---------------------------------------------------------
-
-class MockClassList {
-    constructor() {
-        this.classes = new Set();
-    }
-    add(...cls) {
-        cls.forEach(c => this.classes.add(c));
-    }
-    remove(...cls) {
-        cls.forEach(c => this.classes.delete(c));
-    }
-    contains(c) {
-        return this.classes.has(c);
-    }
-    toggle(c, force) {
-        if (force === undefined) {
-            if (this.classes.has(c)) {
-                this.classes.delete(c);
-                return false;
-            } else {
-                this.classes.add(c);
-                return true;
-            }
-        }
-        if (force) {
-            this.classes.add(c);
-            return true;
-        } else {
-            this.classes.delete(c);
-            return false;
-        }
-    }
-}
-
-class MockElement {
-    constructor(tagName) {
-        this.tagName = tagName ? tagName.toUpperCase() : 'DIV';
-        this.id = '';
-        this.classList = new MockClassList();
-        this.style = {};
-        this.children = [];
-        this.parentElement = null;
-        this.listeners = new Map();
-        this.attributes = new Map();
-        this.textContent = '';
-        this._innerHTML = '';
-        this.shadowRoot = null;
-        this.clientWidth = 1000;
-        this.clientHeight = 700;
-        this.offsetWidth = 440;
-        this.offsetHeight = 320;
-    }
-
-    get className() {
-        return Array.from(this.classList.classes).join(' ');
-    }
-
-    set className(val) {
-        this.classList.classes.clear();
-        if (val) {
-            val.split(/\s+/).forEach(c => c && this.classList.add(c));
-        }
-    }
-
-    get innerHTML() {
-        return this._innerHTML;
-    }
-
-    set innerHTML(html) {
-        this._innerHTML = html;
-        this.children = [];
-        // Simple parser to extract child elements with id or class for selector queries
-        const tagMatches = html.matchAll(/<([a-zA-Z0-9-]+)([^>]*)>(.*?)<\/\1>|<([a-zA-Z0-9-]+)([^>]*)\/>/gs);
-        for (const match of tagMatches) {
-            const tagName = match[1] || match[4];
-            const attrs = match[2] || match[5] || '';
-            const child = new MockElement(tagName);
-            const idMatch = attrs.match(/id=["']([^"']+)["']/);
-            if (idMatch) child.id = idMatch[1];
-            const classMatch = attrs.match(/class=["']([^"']+)["']/);
-            if (classMatch) {
-                child.className = classMatch[1];
-                child.className.split(/\s+/).forEach(c => c && child.classList.add(c));
-            }
-            child.parentElement = this;
-            this.children.push(child);
-        }
-    }
-
-    setAttribute(name, val) {
-        this.attributes.set(name, String(val));
-    }
-
-    getAttribute(name) {
-        return this.attributes.get(name) || null;
-    }
-
-    appendChild(child) {
-        child.parentElement = this;
-        this.children.push(child);
-        return child;
-    }
-
-    remove() {
-        if (this.parentElement) {
-            const idx = this.parentElement.children.indexOf(this);
-            if (idx !== -1) {
-                this.parentElement.children.splice(idx, 1);
-            }
-            this.parentElement = null;
-        }
-    }
-
-    addEventListener(event, fn) {
-        if (!this.listeners.has(event)) {
-            this.listeners.set(event, []);
-        }
-        this.listeners.get(event).push(fn);
-    }
-
-    removeEventListener(event, fn) {
-        if (!this.listeners.has(event)) return;
-        const list = this.listeners.get(event);
-        const idx = list.indexOf(fn);
-        if (idx !== -1) {
-            list.splice(idx, 1);
-        }
-    }
-
-    setPointerCapture(id) {
-        this.capturedPointerId = id;
-    }
-
-    releasePointerCapture(id) {
-        this.capturedPointerId = null;
-    }
-
-    dispatchEvent(evt) {
-        const list = this.listeners.get(evt.type) || [];
-        list.forEach(fn => fn(evt));
-        return true;
-    }
-
-    querySelector(selector) {
-        return this.querySelectorAll(selector)[0] || null;
-    }
-
-    querySelectorAll(selector) {
-        const results = [];
-        const match = (el) => {
-            if (selector.startsWith('#') && el.id === selector.slice(1)) return true;
-            if (selector.startsWith('.')) {
-                const classes = selector.slice(1).split('.');
-                return classes.every(c => el.classList.contains(c));
-            }
-            if (el.tagName.toLowerCase() === selector.toLowerCase()) return true;
-            return false;
-        };
-
-        const traverse = (node) => {
-            for (const child of node.children) {
-                if (match(child)) results.push(child);
-                traverse(child);
-            }
-            if (node.shadowRoot) {
-                for (const child of node.shadowRoot.children) {
-                    if (match(child)) results.push(child);
-                    traverse(child);
-                }
-            }
-        };
-
-        traverse(this);
-        return results;
-    }
-
-    closest(selector) {
-        let cur = this;
-        while (cur) {
-            if (selector.startsWith('.')) {
-                const classes = selector.slice(1).split('.');
-                if (cur.classList && classes.every(c => cur.classList.contains(c))) return cur;
-            } else if (selector.startsWith('#')) {
-                if (cur.id === selector.slice(1)) return cur;
-            } else if (selector.startsWith('[')) {
-                const attrMatch = selector.match(/\[([a-zA-Z0-9_-]+)(?:=["']?([^"']+)["']?)?\]/);
-                if (attrMatch) {
-                    const attrName = attrMatch[1];
-                    const attrVal = attrMatch[2];
-                    if (cur.getAttribute && (attrVal ? cur.getAttribute(attrName) === attrVal : cur.getAttribute(attrName) !== null)) return cur;
-                }
-            } else if (cur.tagName && cur.tagName.toLowerCase() === selector.toLowerCase()) {
-                return cur;
-            }
-            cur = cur.parentElement;
-        }
-        return null;
-    }
-
-    attachShadow(opts) {
-        this.shadowRoot = new MockElement('shadow-root');
-        return this.shadowRoot;
-    }
-
-    focus() {}
-}
-
-class MockDocument {
-    constructor() {
-        this.elementsById = new Map();
-        this.body = new MockElement('body');
-    }
-
-    createElement(tag) {
-        return new MockElement(tag);
-    }
-
-    getElementById(id) {
-        return this.elementsById.get(id) || null;
-    }
-
-    registerElement(el) {
-        if (el.id) this.elementsById.set(el.id, el);
-        for (const child of el.children) {
-            this.registerElement(child);
-        }
-    }
-}
-
-class MockCustomEvent {
-    constructor(type, options = {}) {
-        this.type = type;
-        this.detail = options.detail || null;
-    }
-}
 
 // Global D3 Mock
 const mockD3 = {
@@ -382,13 +148,7 @@ world.id = 'canvas-world';
 container.appendChild(dock);
 container.appendChild(world);
 
-const badgeCounter = new MockElement('span');
-badgeCounter.id = 'canvas-card-count';
-badgeCounter.classList.add('hidden');
-badgeCounter.textContent = '0';
-
 mockDoc.registerElement(container);
-mockDoc.registerElement(badgeCounter);
 
 let openStudioVegaSpec = null;
 let openStudioMermaidCode = null;
@@ -406,7 +166,6 @@ assert.equal(mgr.cards.size, 0);
 assert.equal(mgr.currentScale, 1.0);
 assert.equal(mgr.panX, 0);
 assert.equal(mgr.panY, 0);
-assert.equal(badgeCounter.classList.contains('hidden'), true);
 console.log('✓ CanvasManager initialization and initial state passed');
 
 // Test 2: Add Vega Card
@@ -433,8 +192,7 @@ assert.equal(vegaCard.type, 'vega');
 assert.equal(vegaCard.title, 'Revenue Distribution');
 assert.equal(vegaCard.x, 100);
 assert.equal(vegaCard.y, 120);
-assert.equal(badgeCounter.classList.contains('hidden'), true);
-console.log('✓ addCard Vega card & badge hidden passed');
+console.log('✓ addCard Vega card passed');
 
 // Test 3: Add Mermaid Card with SVG in Shadow DOM
 const mermaidCard = mgr.addCard({
@@ -510,7 +268,6 @@ const noteCard = mgr.addCard({
 });
 
 assert.equal(mgr.cards.size, 5);
-assert.equal(badgeCounter.classList.contains('hidden'), true);
 
 // Check Plot Card img element
 const plotImg = plotCard.el.querySelector('.canvas-plot-img');
@@ -580,7 +337,6 @@ console.log('✓ fitAll viewport computation passed');
 // Test 9: Remove Card
 mgr.removeCard('card-note-1');
 assert.equal(mgr.cards.size, 4);
-assert.equal(badgeCounter.classList.contains('hidden'), true);
 console.log('✓ removeCard passed');
 
 // Test 10: Export State and Import State (Round trip)
@@ -915,6 +671,64 @@ assert.equal(rehydratedNote.el.style.height, '1200px');
 noteDeleteBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
 assert.equal(mgr.cards.has(textNote.id), false, 'Clicking delete button must remove note from CanvasManager');
 console.log('✓ Dimension persistence and delete card action passed');
+
+// Test 17: Canvas shapes scaling, rotation-aware resize, free rotate, and linear 2D endpoints
+mgr.currentScale = 1.0;
+mgr.panX = 0;
+mgr.panY = 0;
+
+// 17a: 2D rect shape scales both smaller (down to 24px) and larger, with Shift aspect lock
+const rectShape = mgr.addShape('rect', { x: 100, y: 100 });
+assert.ok(rectShape && rectShape.el, 'Rect shape must be created');
+assert.equal(mgr.selectedShapeId, rectShape.id, 'Newly added shape must be selected');
+assert.equal(rectShape.el.classList.contains('is-selected'), true);
+
+const rectBr = rectShape.el.querySelector('.resize-corner-br');
+assert.ok(rectBr, '2D shape must have corner resize handles');
+// Shrink smaller than 110x110 (previously clamped to 320x200!)
+rectBr.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 70, clientX: 210, clientY: 210, stopPropagation() {}, preventDefault() {} });
+rectBr.dispatchEvent({ type: 'pointermove', clientX: 140, clientY: 160, stopPropagation() {} });
+assert.equal(rectShape.width, 40, 'Shape must shrink freely down to 40px width');
+assert.equal(rectShape.height, 60, 'Shape must shrink freely down to 60px height');
+// Clamp to 24px minimum
+rectBr.dispatchEvent({ type: 'pointermove', clientX: 50, clientY: 50, stopPropagation() {} });
+assert.equal(rectShape.width, 24, 'Shape min width must clamp at 24px');
+assert.equal(rectShape.height, 24, 'Shape min height must clamp at 24px');
+// Scale up freely with Shift aspect lock (start was 110x110 -> 1:1)
+rectBr.dispatchEvent({ type: 'pointermove', clientX: 310, clientY: 260, shiftKey: true, stopPropagation() {} });
+assert.equal(rectShape.width, rectShape.height, 'Shift + corner drag must preserve aspect ratio');
+assert.equal(rectShape.width, 210, 'Shape must scale up freely');
+rectBr.dispatchEvent({ type: 'pointerup', pointerId: 70, stopPropagation() {} });
+
+// 17b: Free rotate handle rotates smoothly and Shift snaps to 15deg
+const rotHandle = rectShape.el.querySelector('.shape-rotate-handle');
+assert.ok(rotHandle, '2D shape must have a free rotate handle');
+// Center of rectShape is (100 + 105, 100 + 105) = (205, 205); dragging right of center (305, 205) -> 90deg
+rotHandle.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 71, clientX: 205, clientY: 80, stopPropagation() {}, preventDefault() {} });
+rotHandle.dispatchEvent({ type: 'pointermove', clientX: 305, clientY: 205, shiftKey: true, stopPropagation() {} });
+assert.equal(rectShape.payload.rotation, 90, 'Dragging rotate handle to right of center must rotate to 90deg');
+assert.ok(rectShape.el.style.transform.includes('rotate(90deg)'), 'Shape container transform must include rotation');
+rotHandle.dispatchEvent({ type: 'pointerup', pointerId: 71, stopPropagation() {} });
+
+// 17c: Rotated resize projects along rotated axes (at 90deg, dragging down extends local right/width)
+const preRotW = rectShape.width;
+const rectRight = rectShape.el.querySelector('.resize-edge-r');
+rectRight.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 72, clientX: 205, clientY: 310, stopPropagation() {}, preventDefault() {} });
+rectRight.dispatchEvent({ type: 'pointermove', clientX: 205, clientY: 360, stopPropagation() {} });
+assert.equal(rectShape.width, preRotW + 50, 'Dragging right edge downward at 90deg rotation must increase width by 50px');
+rectRight.dispatchEvent({ type: 'pointerup', pointerId: 72, stopPropagation() {} });
+
+// 17d: Linear arrow 2D endpoint dragging updates length and angle in one gesture
+const arrowShape = mgr.addShape('arrow', { x: 100, y: 100 });
+const arrowEnd = arrowShape.el.querySelector('.shape-endpoint-end');
+assert.ok(arrowEnd, 'Arrow shape must have endpoint handles');
+// Start anchor at rotation 0: x=100, y=124 (center y = 100 + 48/2 = 124). Drag end to (100, 324) -> length 200, angle 90deg
+arrowEnd.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 73, clientX: 260, clientY: 124, stopPropagation() {}, preventDefault() {} });
+arrowEnd.dispatchEvent({ type: 'pointermove', clientX: 100, clientY: 324, stopPropagation() {} });
+assert.equal(arrowShape.width, 200, 'Dragging arrow endpoint vertically 200px must set length to 200');
+assert.equal(arrowShape.payload.rotation, 90, 'Dragging arrow endpoint directly below start must set angle to 90deg');
+arrowEnd.dispatchEvent({ type: 'pointerup', pointerId: 73, stopPropagation() {} });
+console.log('✓ Shape scaling, rotation-aware resize, free rotate, and linear 2D endpoints passed');
 
 // Test 12: mgr.reset() and mgr.clear()
 mgr.reset();

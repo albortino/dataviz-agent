@@ -9,13 +9,14 @@
  */
 
 import { formatVegaSpec } from './spec-formatter.js';
+import { getInitialViewColumns } from './data-transform.js';
 import {
     fetchAiDiagram,
-    bindCollapsibleSidebar,
+    bindSidebarToggle,
     populateColumnSelects,
-    getInitialViewColumns,
     bindAiModal,
     CHART_CATEGORICAL,
+    isInternalColumn,
     withButtonSpinner,
     copyToClipboard
 } from './studio-utils.js';
@@ -50,6 +51,7 @@ export const CHART_CONFIG = {
 export class VegaManager {
     constructor(options = {}) {
         this.getData = options.getData || (() => []);
+        this.onAuthError = typeof options.onAuthError === 'function' ? options.onAuthError : null;
         this.vegaView = null;
         this.zoomLevel = 1.0;
         this.isInternalUpdating = false;
@@ -59,7 +61,6 @@ export class VegaManager {
         this.container = document.getElementById('vega-container');
         this.sidebar = document.getElementById('vega-sidebar');
         this.collapseBtn = document.getElementById('vega-collapse-btn');
-        this.expandBtn = document.getElementById('vega-expand-btn');
         this.formatBtn = document.getElementById('vega-format-btn');
         this.textEditor = document.getElementById('vega-text-editor');
         this.errorNotice = document.getElementById('vega-error-notice');
@@ -70,7 +71,6 @@ export class VegaManager {
         this.renderOutput = document.getElementById('vega-render-output');
         this.controlsSidebar = document.getElementById('vega-controls-sidebar');
         this.controlsCollapseBtn = document.getElementById('vega-controls-collapse-btn');
-        this.controlsExpandBtn = document.getElementById('vega-controls-expand-btn');
 
         // BASE Controls
         this.presetSelect = document.getElementById('vega-chart-preset');
@@ -127,10 +127,9 @@ export class VegaManager {
 
     init() {
         this.initCodeMirror();
-        this.leftSidebarToggle = bindCollapsibleSidebar({
+        this.leftSidebarToggle = bindSidebarToggle({
             sidebar: this.sidebar,
             collapseBtn: this.collapseBtn,
-            expandBtn: this.expandBtn,
             storageKey: 'vega_sidebar_collapsed',
             onToggle: (collapsed) => {
                 if (!collapsed && this.cm) {
@@ -138,10 +137,9 @@ export class VegaManager {
                 }
             }
         });
-        this.controlsSidebarToggle = bindCollapsibleSidebar({
+        this.controlsSidebarToggle = bindSidebarToggle({
             sidebar: this.controlsSidebar,
             collapseBtn: this.controlsCollapseBtn,
-            expandBtn: this.controlsExpandBtn,
             storageKey: 'vega_controls_collapsed'
         });
         this.bindEvents();
@@ -370,20 +368,17 @@ export class VegaManager {
                 }
                 if (!currentSpec) return;
 
-                const data = typeof this.getData === 'function' ? this.getData() : [];
-                if ((!currentSpec.data || !currentSpec.data.values || currentSpec.data.values.length === 0) && data && data.length > 0) {
-                    currentSpec = JSON.parse(JSON.stringify(currentSpec));
-                    currentSpec.data = { values: data };
-                }
-
+                currentSpec = JSON.parse(JSON.stringify(currentSpec));
+                const hasInlineValues = Array.isArray(currentSpec.data?.values) && currentSpec.data.values.length > 0;
                 const title = this.chartTitleInput?.value?.trim() || (typeof currentSpec.title === 'string' ? currentSpec.title : null) || 'Vega-Lite Chart';
                 const currentDatasetName = (typeof this.getDatasetName === 'function' ? this.getDatasetName() : null) || window.currentDatasetName || 'dataset.csv';
+                const payload = hasInlineValues ? { spec: currentSpec } : { spec: currentSpec, dataRef: 'active-dataset' };
 
                 window.dispatchEvent(new CustomEvent('dataviz:pin-card', {
                     detail: {
                         type: 'vega',
                         title: title || 'Vega-Lite Chart',
-                        payload: { spec: currentSpec },
+                        payload,
                         source: { origin: 'vega', datasetName: currentDatasetName, timestamp: Date.now() }
                     }
                 }));
@@ -929,18 +924,6 @@ export class VegaManager {
         }
     }
 
-    openAiModal() {
-        if (this.aiModal) {
-            if (this.aiModalPrompt) this.aiModalPrompt.value = '';
-            this.aiModal.classList.remove('hidden');
-            this.aiModalPrompt?.focus();
-        }
-    }
-
-    closeAiModal() {
-        if (this.aiModal) this.aiModal.classList.add('hidden');
-    }
-
     async generateWithAI(customPrompt = '') {
         const data = this.getData() || [];
         if (!data || data.length === 0) {
@@ -948,14 +931,8 @@ export class VegaManager {
             return;
         }
 
-        const apiKey = (localStorage.getItem('ai_api_key') || '').trim();
-        const baseUrl = (localStorage.getItem('ai_base_url') || '').trim();
-        const model = (localStorage.getItem('ai_model') || '').trim();
-        const apiVersion = (localStorage.getItem('ai_api_version') || '').trim();
-
         const mark = this.presetSelect?.value || 'bar';
-        const cols = Object.keys(data[0] || {}).filter(c => c !== 'GL_ORDINAL' && c !== '_unit_id' && !c.startsWith('__'));
-        const sampleRows = data.slice(0, 20);
+        const cols = Object.keys(data[0] || {}).filter(c => !isInternalColumn(c));
 
         let systemPrompt = `Create a clean, syntactically valid Vega-Lite v5 specification JSON for this dataset.\n`;
         systemPrompt += `Columns: ${cols.join(', ')}\n`;
@@ -980,6 +957,9 @@ export class VegaManager {
         } catch (err) {
             console.error('Vega AI error:', err);
             alert(`AI generation failed: ${err.message}`);
+            if (err?.code === 'LLM_AUTH_ERROR') {
+                this.onAuthError?.(err);
+            }
         }
     }
 

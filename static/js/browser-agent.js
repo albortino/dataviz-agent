@@ -1,8 +1,11 @@
 /**
  * Browser-Direct ReAct Agent Module
  * Executes LLM queries directly from the browser (bypassing backend server).
- * Enables VPN-restricted private Azure OpenAI endpoints to communicate with DuckDB-Wasm.
+ * Enables VPN-restricted private Azure OpenAI, OpenAI-compatible, and Anthropic endpoints to communicate with DuckDB-Wasm.
  */
+
+import { quoteIdent } from './duckdb-engine.js';
+import { LlmAuthError, extractCodeFence } from './studio-utils.js';
 
 /**
  * Checks if a given URL points to Azure OpenAI
@@ -10,6 +13,14 @@
 export function isAzureEndpoint(url) {
     if (!url) return false;
     return url.includes('openai.azure.com') || url.includes('azure.com');
+}
+
+/**
+ * Checks if a given URL points to Anthropic Messages API
+ */
+export function isAnthropicEndpoint(url) {
+    if (!url) return false;
+    return String(url).toLowerCase().includes('anthropic.com');
 }
 
 /**
@@ -39,10 +50,68 @@ export function resolveOpenAIEndpoint(url) {
 }
 
 /**
+ * Resolves Anthropic /v1/messages endpoint
+ */
+export function resolveAnthropicEndpoint(url) {
+    let clean = (url || '').trim() || 'https://api.anthropic.com';
+    if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
+        clean = `https://${clean}`;
+    }
+    clean = clean.replace(/\/+$/, '');
+    if (clean.endsWith('/messages')) return clean;
+    if (clean.endsWith('/v1')) return `${clean}/messages`;
+    return `${clean}/v1/messages`;
+}
+
+function buildProviderRequestConfig({ apiKey, baseUrl, model, apiVersion }) {
+    const key = (apiKey || '').trim();
+    const url = (baseUrl || '').trim();
+    const mdl = (model || '').trim() || 'gpt-4o';
+
+    if (isAzureEndpoint(url)) {
+        const endpoint = cleanAzureEndpoint(url);
+        const ver = (apiVersion || '').trim() || '2024-10-21';
+        return {
+            provider: 'azure',
+            model: mdl,
+            url: `${endpoint}/openai/deployments/${encodeURIComponent(mdl)}/chat/completions?api-version=${encodeURIComponent(ver)}`,
+            headers: {
+                'Content-Type': 'application/json',
+                'api-key': key
+            }
+        };
+    }
+
+    if (isAnthropicEndpoint(url)) {
+        const headers = {
+            'Content-Type': 'application/json',
+            'anthropic-version': '2023-06-01',
+            'anthropic-dangerous-direct-browser-access': 'true'
+        };
+        if (key) headers['x-api-key'] = key;
+        return {
+            provider: 'anthropic',
+            model: mdl,
+            url: resolveAnthropicEndpoint(url),
+            headers
+        };
+    }
+
+    const headers = { 'Content-Type': 'application/json' };
+    if (key) headers['Authorization'] = `Bearer ${key}`;
+    return {
+        provider: 'openai',
+        model: mdl,
+        url: resolveOpenAIEndpoint(url),
+        headers
+    };
+}
+
+/**
  * Validates direct LLM credentials from the browser.
  * Useful for VPN endpoints that the backend cannot reach.
  */
-export async function validateBrowserDirectConnection({ apiKey, baseUrl, model, apiVersion, timeout = 2000 }) {
+export async function validateBrowserDirectConnection({ apiKey, baseUrl, model, apiVersion, timeout = 6000 }) {
     const key = (apiKey || '').trim();
     const url = (baseUrl || '').trim();
     const mdl = (model || '').trim() || 'gpt-4o';
@@ -60,34 +129,15 @@ export async function validateBrowserDirectConnection({ apiKey, baseUrl, model, 
     const timer = setTimeout(() => controller.abort(), timeout);
 
     try {
-        let testUrl = '';
-        let body = null;
-        const headers = { 'Content-Type': 'application/json' };
+        const cfg = buildProviderRequestConfig({ apiKey: key, baseUrl: url, model: mdl, apiVersion });
+        const payload = cfg.provider === 'azure'
+            ? { messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 }
+            : { model: cfg.model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 };
 
-        if (isAzureEndpoint(url)) {
-            const endpoint = cleanAzureEndpoint(url);
-            const ver = (apiVersion || '').trim() || '2024-10-21';
-            testUrl = `${endpoint}/openai/deployments/${encodeURIComponent(mdl)}/chat/completions?api-version=${encodeURIComponent(ver)}`;
-            headers['api-key'] = key;
-            body = JSON.stringify({
-                messages: [{ role: 'user', content: 'ping' }],
-                max_tokens: 1
-            });
-        } else {
-            const endpoint = resolveOpenAIEndpoint(url);
-            testUrl = endpoint;
-            if (key) headers['Authorization'] = `Bearer ${key}`;
-            body = JSON.stringify({
-                model: mdl,
-                messages: [{ role: 'user', content: 'ping' }],
-                max_tokens: 1
-            });
-        }
-
-        const resp = await fetch(testUrl, {
+        const resp = await fetch(cfg.url, {
             method: 'POST',
-            headers,
-            body,
+            headers: cfg.headers,
+            body: JSON.stringify(payload),
             signal: controller.signal
         });
         clearTimeout(timer);
@@ -109,7 +159,7 @@ export async function validateBrowserDirectConnection({ apiKey, baseUrl, model, 
     } catch (e) {
         clearTimeout(timer);
         if (e.name === 'AbortError') {
-            return { valid: false, error: 'Timeout after 2s', model: mdl, timeout: true };
+            return { valid: false, error: 'Timeout after 6s', model: mdl, timeout: true };
         }
         return {
             valid: false,
@@ -271,11 +321,57 @@ export const BROWSER_TOOLS = [
     }
 ];
 
+export const PUBLISH_CANVAS_STORY_TOOL = {
+    type: 'function',
+    function: {
+        name: 'publish_canvas_story',
+        description: 'Publishes the synthesized data exploration story and visual findings onto the Canvas storyboard.',
+        parameters: {
+            type: 'object',
+            properties: {
+                headline: { type: 'string', description: 'Concise overall takeaway headline for the storyboard.' },
+                summary_markdown: { type: 'string', description: 'Executive summary markdown with key metrics and takeaways.' },
+                sections: {
+                    type: 'array',
+                    description: 'Ordered analytical finding sections.',
+                    items: {
+                        type: 'object',
+                        properties: {
+                            title: { type: 'string', description: 'Section heading or insight title.' },
+                            narrative: { type: 'string', description: 'Concise markdown narrative explaining the finding.' },
+                            vega_spec: { type: 'object', description: 'Optional Vega-Lite specification (omit data.values).' },
+                            view_link: {
+                                type: 'object',
+                                description: 'Optional deep link to open a configured Table or Explorer view.',
+                                properties: {
+                                    targetView: { type: 'string', enum: ['table', 'explorer'] },
+                                    label: { type: 'string' },
+                                    description: { type: 'string' },
+                                    chips: { type: 'array', items: { type: 'string' } },
+                                    intent: { type: 'object' }
+                                },
+                                required: ['targetView', 'label', 'intent']
+                            }
+                        },
+                        required: ['title', 'narrative']
+                    }
+                }
+            },
+            required: ['headline', 'summary_markdown', 'sections']
+        }
+    }
+};
+
 export function getActiveBrowserTools(activeSkills = ['dataviz', 'data-audit']) {
     const hasAudit = activeSkills.includes('data-audit');
-    if (hasAudit) return BROWSER_TOOLS;
-    return BROWSER_TOOLS.filter(t => t.function.name !== 'audit_dataset');
+    const hasAutoExplore = activeSkills.includes('auto-explore');
+    const base = hasAudit
+        ? BROWSER_TOOLS
+        : BROWSER_TOOLS.filter(t => t.function.name !== 'audit_dataset');
+    return hasAutoExplore ? [...base, PUBLISH_CANVAS_STORY_TOOL] : base;
 }
+
+const ALLOWED_AGG_FUNCS = new Set(['AVG', 'SUM', 'COUNT', 'MIN', 'MAX', 'MEDIAN']);
 
 /**
  * Dispatches tool execution to the browser's DuckDB-Wasm engine
@@ -321,27 +417,33 @@ export async function executeBrowserTool(callName, callArgs, duckdbEngine) {
         case 'get_unique_values': {
             const col = args.column || (args.columns && args.columns[0]);
             if (!col) return 'Error: column not specified';
-            const rows = await duckdbEngine.queryRows(`SELECT DISTINCT "${col}" FROM dataset WHERE "${col}" IS NOT NULL LIMIT 50;`);
+            const qCol = quoteIdent(col);
+            const rows = await duckdbEngine.queryRows(`SELECT DISTINCT ${qCol} FROM dataset WHERE ${qCol} IS NOT NULL LIMIT 50;`);
             return JSON.stringify(rows.map(r => r[col]), null, 2);
         }
         case 'calculate_sum': {
             const col = args.column || (args.columns && args.columns[0]);
             if (!col) return 'Error: column not specified';
-            const rows = await duckdbEngine.queryRows(`SELECT SUM("${col}") AS total FROM dataset;`);
+            const rows = await duckdbEngine.queryRows(`SELECT SUM(${quoteIdent(col)}) AS total FROM dataset;`);
             return JSON.stringify(rows[0] || {}, null, 2);
         }
         case 'calculate_mean': {
             const col = args.column || (args.columns && args.columns[0]);
             if (!col) return 'Error: column not specified';
-            const rows = await duckdbEngine.queryRows(`SELECT AVG("${col}") AS mean FROM dataset;`);
+            const rows = await duckdbEngine.queryRows(`SELECT AVG(${quoteIdent(col)}) AS mean FROM dataset;`);
             return JSON.stringify(rows[0] || {}, null, 2);
         }
         case 'get_group_summary': {
             const grp = args.group_col || args.group;
             const aggCol = args.agg_col || args.column;
-            const func = (args.agg_func || 'mean').toUpperCase() === 'MEAN' ? 'AVG' : (args.agg_func || 'sum').toUpperCase();
             if (!grp || !aggCol) return 'Error: group_col and agg_col must be specified';
-            const rows = await duckdbEngine.queryRows(`SELECT "${grp}", ${func}("${aggCol}") AS metric FROM dataset GROUP BY "${grp}" ORDER BY metric DESC LIMIT 25;`);
+            const rawFunc = String(args.agg_func || 'mean').trim().toUpperCase();
+            const func = rawFunc === 'MEAN' ? 'AVG' : rawFunc;
+            if (!ALLOWED_AGG_FUNCS.has(func)) {
+                return `Error: unsupported agg_func '${args.agg_func}'. Allowed: ${Array.from(ALLOWED_AGG_FUNCS).join(', ')}`;
+            }
+            const qGrp = quoteIdent(grp);
+            const rows = await duckdbEngine.queryRows(`SELECT ${qGrp}, ${func}(${quoteIdent(aggCol)}) AS metric FROM dataset GROUP BY ${qGrp} ORDER BY metric DESC LIMIT 25;`);
             return JSON.stringify(rows, null, 2);
         }
         case 'list_columns': {
@@ -358,6 +460,274 @@ export async function executeBrowserTool(callName, callArgs, duckdbEngine) {
     }
 }
 
+const REQUEST_TIMEOUT_MS = 45000;
+const DUPLICATE_CALL_HINT = 'Already executed with identical arguments; synthesize findings or query a different slice.';
+
+function stableStringify(val) {
+    if (val === null || typeof val !== 'object') return JSON.stringify(val);
+    if (Array.isArray(val)) return `[${val.map(stableStringify).join(',')}]`;
+    const keys = Object.keys(val).sort();
+    return `{${keys.map(k => `${JSON.stringify(k)}:${stableStringify(val[k])}`).join(',')}}`;
+}
+
+function createRequestAbortSignal(externalSignal, timeoutMs = REQUEST_TIMEOUT_MS) {
+    const timeoutController = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+        timedOut = true;
+        timeoutController.abort(new Error(`Request timeout after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    let signal = timeoutController.signal;
+    let removeListeners = null;
+
+    if (externalSignal) {
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+            signal = AbortSignal.any([externalSignal, timeoutController.signal]);
+        } else {
+            const combined = new AbortController();
+            const onExternal = () => combined.abort(externalSignal.reason);
+            const onTimeout = () => combined.abort(timeoutController.signal.reason);
+            if (externalSignal.aborted) {
+                combined.abort(externalSignal.reason);
+            } else {
+                externalSignal.addEventListener('abort', onExternal, { once: true });
+                timeoutController.signal.addEventListener('abort', onTimeout, { once: true });
+                removeListeners = () => {
+                    externalSignal.removeEventListener('abort', onExternal);
+                    timeoutController.signal.removeEventListener('abort', onTimeout);
+                };
+            }
+            signal = combined.signal;
+        }
+    }
+
+    return {
+        signal,
+        didTimeout: () => timedOut,
+        cleanup: () => {
+            clearTimeout(timer);
+            removeListeners?.();
+        }
+    };
+}
+
+function toAnthropicTools(openAiTools = []) {
+    return openAiTools.map(t => ({
+        name: t.function?.name,
+        description: t.function?.description || '',
+        input_schema: t.function?.parameters || { type: 'object', properties: {} }
+    }));
+}
+
+function toAnthropicToolChoice(toolChoice) {
+    if (toolChoice && typeof toolChoice === 'object' && toolChoice.function?.name) {
+        return { type: 'tool', name: toolChoice.function.name };
+    }
+    return { type: 'auto' };
+}
+
+function toAnthropicMessages(openAiMessages = []) {
+    const systemParts = [];
+    const converted = [];
+    let pendingToolResults = [];
+
+    const flushToolResults = () => {
+        if (pendingToolResults.length > 0) {
+            converted.push({ role: 'user', content: pendingToolResults });
+            pendingToolResults = [];
+        }
+    };
+
+    for (const msg of openAiMessages) {
+        if (!msg) continue;
+        if (msg.role === 'system') {
+            if (msg.content) systemParts.push(String(msg.content));
+            continue;
+        }
+        if (msg.role === 'tool') {
+            pendingToolResults.push({
+                type: 'tool_result',
+                tool_use_id: msg.tool_call_id,
+                content: String(msg.content ?? '')
+            });
+            continue;
+        }
+        flushToolResults();
+
+        if (msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+            const blocks = [];
+            if (msg.content) {
+                blocks.push({ type: 'text', text: String(msg.content) });
+            }
+            for (const tc of msg.tool_calls) {
+                let parsedInput = {};
+                const rawArgs = tc.function?.arguments;
+                if (rawArgs && typeof rawArgs === 'object') {
+                    parsedInput = rawArgs;
+                } else if (typeof rawArgs === 'string' && rawArgs.trim()) {
+                    try { parsedInput = JSON.parse(rawArgs); } catch { parsedInput = {}; }
+                }
+                blocks.push({
+                    type: 'tool_use',
+                    id: tc.id,
+                    name: tc.function?.name,
+                    input: parsedInput
+                });
+            }
+            converted.push({ role: 'assistant', content: blocks });
+        } else {
+            converted.push({
+                role: msg.role === 'assistant' ? 'assistant' : 'user',
+                content: String(msg.content ?? '')
+            });
+        }
+    }
+    flushToolResults();
+
+    return {
+        system: systemParts.join('\n\n'),
+        messages: converted
+    };
+}
+
+function parseAnthropicResponse(data) {
+    const blocks = Array.isArray(data?.content) ? data.content : [];
+    const textParts = [];
+    const toolCalls = [];
+
+    for (const block of blocks) {
+        if (!block) continue;
+        if (block.type === 'text' && block.text) {
+            textParts.push(block.text);
+        } else if (block.type === 'tool_use') {
+            toolCalls.push({
+                id: block.id,
+                type: 'function',
+                function: {
+                    name: block.name,
+                    arguments: JSON.stringify(block.input ?? {})
+                }
+            });
+        }
+    }
+
+    return {
+        content: textParts.join(''),
+        tool_calls: toolCalls
+    };
+}
+
+async function fetchLlmJson({ url, headers, body, providerBaseUrl, abortSignal, timeoutMs = REQUEST_TIMEOUT_MS }) {
+    const reqAbort = createRequestAbortSignal(abortSignal, timeoutMs);
+    let response;
+    try {
+        response = await fetch(url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body),
+            signal: reqAbort.signal
+        });
+    } catch (fetchErr) {
+        reqAbort.cleanup();
+        if (abortSignal?.aborted || (fetchErr?.name === 'AbortError' && !reqAbort.didTimeout())) {
+            return { aborted: true, data: null };
+        }
+        if (reqAbort.didTimeout() || fetchErr?.name === 'AbortError') {
+            throw new Error(`LLM request timed out after ${Math.round(timeoutMs / 1000)}s.`);
+        }
+        if (fetchErr?.name === 'TypeError') {
+            const origin = typeof window !== 'undefined' && window.location ? window.location.origin : 'unknown';
+            throw new Error(
+                `Direct browser connection failed (Network or CORS error). ` +
+                `Ensure your machine is connected to the VPN and that CORS is enabled on ${providerBaseUrl} for origin "${origin}".`
+            );
+        }
+        throw fetchErr;
+    }
+    reqAbort.cleanup();
+
+    if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        const errDetail = errData.error?.message || errData.detail || `Provider error (${response.status}): ${response.statusText}`;
+        if (response.status === 401 || response.status === 403) {
+            throw new LlmAuthError(errDetail);
+        }
+        throw new Error(`LLM Error: ${errDetail}`);
+    }
+
+    return { aborted: false, data: await response.json() };
+}
+
+/**
+ * Executes a single tool-free completion directly from the browser (OpenAI, Azure, Anthropic).
+ */
+export async function generateBrowserCompletion({
+    systemPrompt,
+    sampleData = [],
+    codeRegex,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+    apiKey,
+    baseUrl,
+    model,
+    apiVersion
+}) {
+    const key = (apiKey || '').trim();
+    const url = (baseUrl || '').trim();
+    const isLocal = url.includes('localhost') || url.includes('127.0.0.1');
+    if (!key && !isLocal) {
+        throw new LlmAuthError('No API Key configured. Please enter your API key in Settings.');
+    }
+
+    const cfg = buildProviderRequestConfig({ apiKey: key, baseUrl: url, model, apiVersion });
+    const sampleRows = Array.isArray(sampleData) ? sampleData.slice(0, 20) : [];
+    const sampleBlock = sampleRows.length > 0
+        ? `\n\nSample rows (${sampleRows.length}):\n${JSON.stringify(sampleRows)}`
+        : '';
+    const userPrompt = `${systemPrompt || ''}${sampleBlock}`;
+    const systemInstruction = 'You are a concise data visualization code generator. Follow all formatting instructions strictly.';
+
+    const requestBody = cfg.provider === 'anthropic'
+        ? {
+            model: cfg.model,
+            max_tokens: 4096,
+            temperature: 0.1,
+            system: systemInstruction,
+            messages: [{ role: 'user', content: userPrompt }]
+        }
+        : {
+            ...(cfg.provider === 'azure' ? {} : { model: cfg.model }),
+            messages: [
+                { role: 'system', content: systemInstruction },
+                { role: 'user', content: userPrompt }
+            ],
+            temperature: 0.1
+        };
+
+    const res = await fetchLlmJson({
+        url: cfg.url,
+        headers: cfg.headers,
+        body: requestBody,
+        providerBaseUrl: url,
+        timeoutMs
+    });
+
+    const answer = cfg.provider === 'anthropic'
+        ? parseAnthropicResponse(res.data).content
+        : (res.data?.choices?.[0]?.message?.content || '');
+
+    if (!answer || !String(answer).trim()) {
+        throw new Error('LLM returned an empty or invalid response.');
+    }
+
+    if (codeRegex) {
+        const extracted = extractCodeFence(answer, [], codeRegex);
+        if (extracted) return extracted;
+    }
+
+    return String(answer).trim();
+}
+
 /**
  * Runs a multi-step ReAct agent loop entirely in the browser
  */
@@ -370,16 +740,22 @@ export async function runBrowserDirectAgent({
     apiVersion,
     activeSkills = ['dataviz', 'data-audit'],
     duckdbEngine,
-    onProgress
+    onProgress,
+    abortSignal
 }) {
     if (!duckdbEngine || !duckdbEngine.isReady()) {
         throw new Error('DuckDB-Wasm engine is not ready. Please wait a moment or reload your data.');
     }
 
-    const key = (apiKey || '').trim();
+    const logs = [];
+    const proposals = [];
+    if (abortSignal?.aborted) {
+        return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
+    }
+
     const url = (baseUrl || '').trim();
-    const mdl = (model || '').trim() || 'gpt-4o';
-    const isAzure = isAzureEndpoint(url);
+    const cfg = buildProviderRequestConfig({ apiKey, baseUrl: url, model, apiVersion });
+    const isAutoExplore = activeSkills.includes('auto-explore');
 
     // Retrieve dataset schema and profile
     const schemaList = await duckdbEngine.getSchema();
@@ -396,13 +772,17 @@ FULL DATASET PROFILE & PRE-COMPUTED METRICS:
 ${datasetProfile}
 
 ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
-- The user is interacting with an interactive Data Workbench.
+- The user is working in a 4-view Data Workbench:
+  1. Table: interactive ranked tabular explorer (sort, filter, group, derived columns).
+  2. Explorer: drag-and-drop visual chart builder for dimensions and measures.
+  3. Charts: declarative charting engines (Vega-Lite, Sankey, Mermaid, Particles).
+  4. Canvas: spatial storyboard pinboard for markdown notes, charts, and deep links back to Table/Explorer.
 - Analytical queries run directly on the full dataset using DuckDB-Wasm (table 'dataset').
-- When the user asks for charts, plots, or visual summaries, generate a complete Vega-Lite specification in a \`\`\`vega-lite ... \`\`\` code block. Do NOT hardcode the entire dataset in values; omit data.values or leave it empty, and the workbench will automatically bind the active dataset to your chart spec.
-- When the user asks for flow diagrams, architectures, or process charts, generate a Mermaid diagram in a \`\`\`mermaid ... \`\`\` code block.
+- When generating Vega-Lite charts, provide a complete specification without hardcoding all dataset rows in data.values; the workbench binds the active dataset automatically.
+- For flow diagrams or process topologies, generate a Mermaid diagram in a \`\`\`mermaid ... \`\`\` code block.
 - You are running in direct browser mode without Python backend access. Do not call execute_python_code or write Python scripts.
-- DATASET MODIFICATIONS: If the user asks to add, calculate, or derive a new column or metric, invoke \`propose_column(column_name, sql_expression, description)\`. This runs a safe dry-run preview and presents an interactive confirmation card for the user to commit the column to the active dataset.
-- Present direct, concise answers without redundant filler text.`;
+- DATASET MODIFICATIONS: If the user asks to derive a new column, invoke \`propose_column(column_name, sql_expression, description)\` to preview and confirm safely.
+${isAutoExplore ? '- AUTO-EXPLORE MODE: Run targeted SQL/statistical checks to uncover key patterns, then conclude by calling `publish_canvas_story` with a concise headline, summary_markdown, and grounded sections (each with optional vega_spec and view_link).' : '- Present direct, concise answers without redundant filler text.'}`;
 
     let messages = [];
     if (Array.isArray(inputMessages) && inputMessages.length > 0) {
@@ -420,66 +800,80 @@ ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
         ];
     }
 
-    let requestUrl = '';
-    const headers = { 'Content-Type': 'application/json' };
-
-    if (isAzure) {
-        const endpoint = cleanAzureEndpoint(url);
-        const ver = (apiVersion || '').trim() || '2024-10-21';
-        requestUrl = `${endpoint}/openai/deployments/${encodeURIComponent(mdl)}/chat/completions?api-version=${encodeURIComponent(ver)}`;
-        headers['api-key'] = key;
-    } else {
-        requestUrl = resolveOpenAIEndpoint(url);
-        if (key) headers['Authorization'] = `Bearer ${key}`;
-    }
-
     const tools = getActiveBrowserTools(activeSkills);
     const maxSteps = 10;
-    const logs = [];
-    const proposals = [];
+    let storyPayload = null;
+    let lastToolCallKey = null;
+    const toolCallCounts = new Map();
+
+    const loadDfHead = async () => {
+        try {
+            return await duckdbEngine.queryRows('SELECT * FROM dataset LIMIT 5;');
+        } catch {
+            return [];
+        }
+    };
 
     for (let step = 0; step < maxSteps; step++) {
+        if (abortSignal?.aborted) {
+            return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
+        }
+
         const isLastStep = (step === maxSteps - 1);
-        const requestBody = {
-            model: mdl,
-            messages: messages,
-            tools: !isLastStep ? tools : undefined,
-            tool_choice: !isLastStep ? 'auto' : 'none',
-            temperature: 0.1
-        };
+        const forcePublish = isLastStep && isAutoExplore && !storyPayload;
 
-        let response;
-        try {
-            response = await fetch(requestUrl, {
-                method: 'POST',
-                headers: headers,
-                body: JSON.stringify(requestBody)
-            });
-        } catch (fetchErr) {
-            if (fetchErr.name === 'TypeError') {
-                throw new Error(
-                    `Direct browser connection failed (Network or CORS error). ` +
-                    `Ensure your machine is connected to the VPN and that CORS is enabled on ${url} for origin "${window.location.origin}".`
-                );
+        let requestBody;
+        if (cfg.provider === 'anthropic') {
+            const anthropicPayload = toAnthropicMessages(messages);
+            requestBody = {
+                model: cfg.model,
+                max_tokens: 4096,
+                temperature: 0.1,
+                ...(anthropicPayload.system ? { system: anthropicPayload.system } : {}),
+                messages: anthropicPayload.messages
+            };
+            if (forcePublish) {
+                requestBody.tools = toAnthropicTools([PUBLISH_CANVAS_STORY_TOOL]);
+                requestBody.tool_choice = toAnthropicToolChoice({ type: 'function', function: { name: 'publish_canvas_story' } });
+            } else if (!isLastStep) {
+                requestBody.tools = toAnthropicTools(tools);
+                requestBody.tool_choice = toAnthropicToolChoice('auto');
             }
-            throw fetchErr;
+        } else {
+            requestBody = {
+                ...(cfg.provider === 'azure' ? {} : { model: cfg.model }),
+                messages,
+                temperature: 0.1
+            };
+            if (forcePublish) {
+                requestBody.tools = [PUBLISH_CANVAS_STORY_TOOL];
+                requestBody.tool_choice = { type: 'function', function: { name: 'publish_canvas_story' } };
+            } else if (!isLastStep) {
+                requestBody.tools = tools;
+                requestBody.tool_choice = 'auto';
+            }
         }
 
-        if (!response.ok) {
-            const errData = await response.json().catch(() => ({}));
-            const errDetail = errData.error?.message || errData.detail || `Provider error (${response.status}): ${response.statusText}`;
-            throw new Error(`LLM Error: ${errDetail}`);
+        const res = await fetchLlmJson({
+            url: cfg.url,
+            headers: cfg.headers,
+            body: requestBody,
+            providerBaseUrl: url,
+            abortSignal,
+            timeoutMs: REQUEST_TIMEOUT_MS
+        });
+        if (res.aborted) {
+            return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
         }
 
-        const data = await response.json();
-        const choice = data.choices && data.choices[0];
-        if (!choice || !choice.message) {
+        const msg = cfg.provider === 'anthropic'
+            ? (Array.isArray(res.data?.content) ? parseAnthropicResponse(res.data) : null)
+            : res.data?.choices?.[0]?.message;
+        if (!msg) {
             throw new Error('LLM returned an empty or invalid response.');
         }
 
-        const msg = choice.message;
-
-        if (msg.tool_calls && msg.tool_calls.length > 0 && !isLastStep) {
+        if (msg.tool_calls && msg.tool_calls.length > 0 && (!isLastStep || forcePublish)) {
             messages.push({
                 role: 'assistant',
                 content: msg.content || null,
@@ -492,6 +886,10 @@ ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
             }
 
             for (const tc of msg.tool_calls) {
+                if (abortSignal?.aborted) {
+                    return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
+                }
+
                 const funcName = tc.function.name;
                 let funcArgs = {};
                 try {
@@ -500,16 +898,57 @@ ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
                     funcArgs = {};
                 }
 
+                if (funcName === 'publish_canvas_story') {
+                    const hasValidSections = Array.isArray(funcArgs?.sections);
+                    if (!hasValidSections && !isLastStep) {
+                        const errMsg = 'Validation Error: publish_canvas_story requires a sections array.';
+                        logs.push(`Step ${step + 1} [Canvas]: ${errMsg}`);
+                        messages.push({ role: 'tool', tool_call_id: tc.id, content: errMsg });
+                        continue;
+                    }
+                    storyPayload = {
+                        headline: String(funcArgs?.headline || 'Dataset Exploration Story'),
+                        summary_markdown: String(funcArgs?.summary_markdown || ''),
+                        sections: hasValidSections ? funcArgs.sections : []
+                    };
+                    logs.push(`Step ${step + 1} [Canvas]: publish_canvas_story(${storyPayload.sections.length} sections)`);
+                    if (onProgress) {
+                        onProgress({ step: step + 1, toolNames: 'publish_canvas_story', storyPayload });
+                    }
+                    const dfHead = await loadDfHead();
+                    return {
+                        status: 'completed',
+                        answer: msg.content || storyPayload.summary_markdown || storyPayload.headline,
+                        logs,
+                        images: [],
+                        code_blocks: [],
+                        df_head: dfHead,
+                        proposals,
+                        storyPayload,
+                        aborted: false
+                    };
+                }
+
+                const callKey = `${funcName}:${stableStringify(funcArgs)}`;
+                const callCount = (toolCallCounts.get(callKey) || 0) + 1;
+                toolCallCounts.set(callKey, callCount);
+                const isDuplicate = (callKey === lastToolCallKey) || callCount > 2;
+                lastToolCallKey = callKey;
+
                 logs.push(`Step ${step + 1} [DuckDB-Wasm]: ${funcName}(${JSON.stringify(funcArgs)})`);
                 let outputStr = '';
-                try {
-                    outputStr = await executeBrowserTool(funcName, funcArgs, duckdbEngine);
-                } catch (execErr) {
-                    outputStr = `Tool Execution Error: ${execErr.message}`;
+                if (isDuplicate) {
+                    outputStr = DUPLICATE_CALL_HINT;
+                } else {
+                    try {
+                        outputStr = await executeBrowserTool(funcName, funcArgs, duckdbEngine);
+                    } catch (execErr) {
+                        outputStr = `Tool Execution Error: ${execErr.message}`;
+                    }
                 }
 
                 logs.push(`Observation: ${outputStr.slice(0, 400)}`);
-                if (funcName === 'propose_column') {
+                if (funcName === 'propose_column' && !isDuplicate) {
                     try {
                         const parsed = JSON.parse(outputStr);
                         if (parsed && parsed.valid) {
@@ -526,13 +965,7 @@ ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
         } else {
             const rawAnswer = msg.content || 'Analysis complete.';
             logs.push(`Step ${step + 1} [Answer]: ${rawAnswer.slice(0, 200)}...`);
-
-            let dfHead = [];
-            try {
-                dfHead = await duckdbEngine.queryRows('SELECT * FROM dataset LIMIT 5;');
-            } catch {
-                dfHead = [];
-            }
+            const dfHead = await loadDfHead();
 
             return {
                 status: 'completed',
@@ -541,7 +974,9 @@ ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
                 images: [],
                 code_blocks: [],
                 df_head: dfHead,
-                proposals: proposals
+                proposals: proposals,
+                storyPayload,
+                aborted: false
             };
         }
     }

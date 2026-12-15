@@ -4,10 +4,10 @@
  * chart/diagram integration, preview table updates, and fast-path client analytical tools.
  */
 
-import { ClientDataTools } from './data-transform.js';
-import { fetchAgentSkills, getActiveSkills, setActiveSkills, renderSkillsModal } from './agent-skills.js?v=20261020_v6';
-import { validateBrowserDirectConnection, runBrowserDirectAgent } from './browser-agent.js';
-import { copyToClipboard, extractCodeFence, extractStandaloneSvg } from './studio-utils.js';
+import { AGENT_SKILLS_STORAGE_KEY, fetchAgentSkills, getActiveSkills, setActiveSkills, renderSkillsModal } from './agent-skills.js';
+import { validateBrowserDirectConnection, runBrowserDirectAgent, executeBrowserTool } from './browser-agent.js';
+import { getLlmConfig } from './settings.js';
+import { copyToClipboard, escapeHtml, extractCodeFence, extractStandaloneSvg, isInternalColumn } from './studio-utils.js';
 import {
     saveChatHistory as dbSaveChatHistory,
     getChatHistory as dbGetChatHistory,
@@ -18,13 +18,23 @@ import {
 
 export const CHAT_STORAGE_KEY = 'ai_agent_chat_history_v1';
 
+function hasInlineVegaValues(vegaSpec) {
+    if (!vegaSpec) return false;
+    try {
+        const parsed = typeof vegaSpec === 'string' ? JSON.parse(vegaSpec) : vegaSpec;
+        return Array.isArray(parsed?.data?.values) && parsed.data.values.length > 0;
+    } catch {
+        return false;
+    }
+}
+
 const CHART_TYPES = {
     mermaid: {
         title: 'Mermaid Diagram',
         icon: 'fa-code-fork',
         cardClass: '',
         copyTitle: 'Copy Mermaid Syntax',
-        openTitle: 'Open in Mermaid Workbench',
+        openTitle: 'Open in Charts',
         render: async (targetEl, code) => {
             if (!code || !window.mermaid) return;
             const { svg } = await window.mermaid.render(`svg-${targetEl.id}`, code);
@@ -37,7 +47,7 @@ const CHART_TYPES = {
         icon: 'fa-chart-line',
         cardClass: 'chat-vega-card',
         copyTitle: 'Copy Vega-Lite JSON',
-        openTitle: 'Open in Vega Studio',
+        openTitle: 'Open in Charts',
         render: async (targetEl, specString, mgr) => {
             if (!specString || !window.vegaEmbed) return;
             let spec = typeof specString === 'string' ? JSON.parse(specString) : specString;
@@ -77,22 +87,16 @@ const CHART_TYPES = {
     }
 };
 
-function escapeHtml(str) {
-    if (!str) return '';
-    return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
-}
-
 export class AgentManager {
     constructor(options = {}) {
         this.getData = options.getData || (() => []);
         this.getDatasetName = options.getDatasetName || null;
         this.onOpenMermaid = options.onOpenMermaid || (() => { });
         this.onOpenVega = options.onOpenVega || (() => { });
+        this.onStartAutoExplore = options.onStartAutoExplore || null;
+        this.onOpenInspector = typeof options.onOpenInspector === 'function' ? options.onOpenInspector : null;
+        this.onCloseInspector = typeof options.onCloseInspector === 'function' ? options.onCloseInspector : null;
+        this.onApplyColumn = typeof options.onApplyColumn === 'function' ? options.onApplyColumn : null;
         this.agentAvailable = false;
         this.activeModel = 'Unknown';
         this._chatHistoryCache = null;
@@ -116,12 +120,11 @@ export class AgentManager {
         this.previewHeaderBar = document.getElementById('agent-preview-header-bar');
         this.togglePreviewBtn = document.getElementById('agent-toggle-preview-btn');
         this.toggleIcon = document.getElementById('agent-toggle-icon');
-        this.toggleLabel = document.getElementById('agent-toggle-label');
         this.dataCountBadge = document.getElementById('agent-data-count-badge');
         this.errorMessage = '';
         this.skillsBtn = document.getElementById('agent-skills-btn');
+        this.draftStoryBtn = document.getElementById('agent-draft-story-btn');
         this.skillsLabel = document.getElementById('agent-skills-label');
-        this.skillsModal = document.getElementById('agent-skills-modal');
         this.skillsList = document.getElementById('agent-skills-list');
         this.skillsConfirmBtn = document.getElementById('confirm-agent-skills-btn');
         this.skillsCancelBtn = document.getElementById('cancel-agent-skills-btn');
@@ -144,16 +147,21 @@ export class AgentManager {
                     try {
                         localStorage.setItem('ai_agent_active_chat_id', 'default');
                     } catch (e) { }
+                } else {
+                    this._chatHistoryCache = [];
                 }
+            } else {
+                this._chatHistoryCache = [];
             }
         } catch (e) {
             console.warn("Failed to migrate/load chat history from storage-db:", e);
+            this._chatHistoryCache = [];
         }
         if (this.messagesContainer) {
             this.messagesContainer.innerHTML = '';
         }
         this.renderStoredMessages();
-        this.checkAvailability();
+        this.syncLocalStatus();
         this.initSkills();
     }
 
@@ -168,21 +176,24 @@ export class AgentManager {
         this.skillsLabel.textContent = `Skills (${activeCount})`;
     }
 
-    openSkillsModal() {
-        if (!this.skillsModal || !this.skillsList) return;
+    prepareSkillsPanel() {
+        if (!this.skillsList) return;
         renderSkillsModal(this.skillsList, this.allSkills, getActiveSkills(this.allSkills));
-        this.skillsModal.classList.remove('hidden');
+    }
+
+    openSkillsModal() {
+        this.prepareSkillsPanel();
+        this.onOpenInspector?.('skills');
     }
 
     closeSkillsModal(save = false) {
-        if (!this.skillsModal) return;
         if (save && this.skillsList) {
             const activeIds = Array.from(this.skillsList.querySelectorAll('input[data-skill-id]:checked'))
                 .map(input => input.dataset.skillId);
             setActiveSkills(activeIds);
         }
         this.updateSkillsLabel();
-        this.skillsModal.classList.add('hidden');
+        this.onCloseInspector?.();
     }
 
     updateOnlineChip() {
@@ -205,13 +216,32 @@ export class AgentManager {
         }
     }
 
-    async checkAvailability(timeout = 7000) {
+    /**
+     * Synchronizes readiness indicators purely from saved config and server defaults without live network pings.
+     */
+    syncLocalStatus(serverSettings) {
+        if (serverSettings !== undefined) {
+            this.serverSettings = serverSettings;
+        }
+        const cfg = getLlmConfig(this.serverSettings || {});
+        const isLocal = cfg.baseUrl.includes('localhost') || cfg.baseUrl.includes('127.0.0.1');
+        const hasServerKey = !cfg.directBrowser && Boolean(this.serverSettings?.has_server_key);
+        this.isDirectBrowser = cfg.directBrowser;
+        this.usesServerKey = !cfg.apiKey && hasServerKey;
+        this.activeModel = cfg.model || this.serverSettings?.default_model || 'LLM Agent';
+        this.agentAvailable = Boolean(cfg.apiKey || isLocal || hasServerKey);
+        this.errorMessage = this.agentAvailable
+            ? ''
+            : 'No API Key configured. Please enter your API key in Settings.';
+        this._isCheckingAvailability = false;
+        this.updateOnlineChip();
+        this.updateUIState();
+        return this.agentAvailable;
+    }
+
+    async checkAvailability(timeout = 6000) {
         const statusMsg = document.getElementById('agent-status-msg');
-        const userModel = (localStorage.getItem('ai_model') || '').trim();
-        const apiKey = (localStorage.getItem('ai_api_key') || '').trim();
-        const baseUrl = (localStorage.getItem('ai_base_url') || '').trim();
-        const apiVersion = (localStorage.getItem('ai_api_version') || '').trim();
-        const isDirectBrowser = localStorage.getItem('ai_direct_browser') === 'true';
+        const { apiKey, baseUrl, model: userModel, apiVersion, directBrowser: isDirectBrowser } = getLlmConfig(this.serverSettings || {});
         this.isDirectBrowser = isDirectBrowser;
 
         this._isCheckingAvailability = true;
@@ -285,18 +315,52 @@ export class AgentManager {
     }
 
     async checkStatusLazy(force = false) {
-        const now = Date.now();
-        if (!force && this._lastHealthCheckTime && (now - this._lastHealthCheckTime < 60000)) {
-            this.updateOnlineChip();
-            return this.agentAvailable;
+        if (force) {
+            this._lastHealthCheckTime = Date.now();
+            return await this.checkAvailability();
         }
-        this._lastHealthCheckTime = now;
-        return await this.checkAvailability();
+        return this.syncLocalStatus();
     }
 
     openSettingsModal() {
-        const settingsModal = document.getElementById('settings-modal');
-        if (settingsModal) settingsModal.classList.remove('hidden');
+        this.onOpenInspector?.('model');
+    }
+
+    buildNoApiKeyHtml() {
+        return '<div class="markdown-content"><p><b>No API Key configured.</b> Please open <a href="#" id="agent-chat-settings-link" class="agent-settings-link">Settings (⚙️)</a> and enter your API key to use the AI Agent.</p></div>';
+    }
+
+    renderNoApiKeyNotice(targetEl) {
+        if (!targetEl) return;
+        targetEl.innerHTML = this.buildNoApiKeyHtml();
+        const link = targetEl.querySelector('#agent-chat-settings-link');
+        if (link) {
+            link.addEventListener('click', (e) => {
+                e.preventDefault();
+                this.openSettingsModal();
+            });
+        }
+    }
+
+    /** Return true when a browser-direct API key or local endpoint URL is configured. */
+    hasBrowserApiKey() {
+        const cfg = getLlmConfig(this.serverSettings || {});
+        let apiKey = cfg.apiKey;
+        let baseUrl = cfg.baseUrl;
+
+        if (!apiKey && typeof document !== 'undefined') {
+            apiKey = (document.getElementById('ai-api-key')?.value || '').trim();
+        }
+        if (!baseUrl && typeof document !== 'undefined') {
+            baseUrl = (
+                document.getElementById('ai-adv-base-url')?.value ||
+                document.getElementById('ai-base-url')?.value ||
+                ''
+            ).trim();
+        }
+
+        const isLocal = baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1');
+        return Boolean(apiKey || isLocal);
     }
 
     setChatBusy(isBusy) {
@@ -310,11 +374,11 @@ export class AgentManager {
 
     getWelcomeMessageHtml() {
         const modelBadge = this.activeModel || 'LLM Agent';
-        const userModel = (localStorage.getItem('ai_model') || '').trim();
+        const userModel = getLlmConfig(this.serverSettings || {}).model;
         const isFreeModel = userModel.toLowerCase().includes(':free') || this.activeModel?.toLowerCase().includes(':free');
         const freeModelDisclaimer = isFreeModel ? `
             <div class="chat-free-model-notice">
-                <i class="fa-solid fa-circle-info"></i>
+                <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
                 <span>
                     <strong>Free Model:</strong> You are using a free model via OpenRouter. Prompts and responses
                     may be <strong>logged and used for training</strong> by the model provider.
@@ -325,7 +389,7 @@ export class AgentManager {
         ` : '';
         return `
         <div class="agent-welcome">
-            <div>
+            <div class="agent-welcome-header">
                 <p class="agent-welcome-badge">${escapeHtml(modelBadge)}</p>
             </div>
             ${freeModelDisclaimer}
@@ -333,6 +397,9 @@ export class AgentManager {
                 Ask questions about your data, generate interactive charts, or inspect statistics. Click a starter or type below:
             </p>
             <div class="agent-prompt-chips">
+                <button type="button" class="agent-prompt-chip agent-starter-btn" data-action="auto-explore">
+                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span>Draft Story (Auto-Explore)</span>
+                </button>
                 <button type="button" class="agent-prompt-chip" data-prompt="Summarize this dataset: row count, key columns, and top distributions">
                     <i class="fa-solid fa-chart-pie"></i><span>Summarize dataset</span>
                 </button>
@@ -357,7 +424,7 @@ export class AgentManager {
         this.setChatBusy(false);
 
         if (!this.agentAvailable) {
-            const err = this.errorMessage || 'No valid API key configured or provider unreachable.';
+            const err = escapeHtml(this.errorMessage || 'No valid API key configured or provider unreachable.');
             statusMsg.classList.add('agent-error-state');
             statusMsg.innerHTML = `<b>Agent Error:</b> ${err} <a href="#" id="agent-open-settings-link" class="agent-settings-link">Open Settings</a>`;
             const link = document.getElementById('agent-open-settings-link');
@@ -385,10 +452,10 @@ export class AgentManager {
             this.dataCountBadge.textContent = `${data.length} preview row${data.length === 1 ? '' : 's'} (${keys.length} cols)`;
         }
         let html = '<table class="agent-table"><thead><tr>';
-        keys.forEach(k => html += `<th>${k}</th>`);
+        keys.forEach(k => html += `<th>${escapeHtml(k)}</th>`);
         html += '</tr></thead><tbody>';
         data.forEach(row => {
-            html += '<tr>' + keys.map(k => `<td>${row[k] !== null && row[k] !== undefined ? row[k] : ''}</td>`).join('') + '</tr>';
+            html += '<tr>' + keys.map(k => `<td>${row[k] !== null && row[k] !== undefined ? escapeHtml(String(row[k])) : ''}</td>`).join('') + '</tr>';
         });
         html += '</tbody></table>';
         this.previewEl.innerHTML = html;
@@ -507,7 +574,7 @@ export class AgentManager {
           <div class="chat-plot-header">
             <span><i class="fa-solid fa-chart-line text-primary-icon"></i>Matplotlib Chart ${index > 1 ? '#' + index : ''}</span>
             <div class="chat-mermaid-actions">
-              <button class="button icon-button chat-pin-chart-btn" id="pin-${id}" title="Pin plot to Insight Canvas">
+              <button class="button icon-button chat-pin-chart-btn" id="pin-${id}" title="Pin plot to Canvas">
                 <i class="fa-solid fa-thumbtack"></i> Pin
               </button>
               ${hasCode ? `
@@ -792,13 +859,19 @@ plt.show()`;
             const history = this.getChatHistory();
             const msg = history.find(m => m.timestamp === messageTimestamp);
             if (msg) {
+                if (Array.isArray(msg.plots) && msg.plots[plotIndex]) {
+                    msg.plots[plotIndex] = {
+                        ...msg.plots[plotIndex],
+                        image: newImageUrl,
+                        code
+                    };
+                }
                 if (Array.isArray(msg.images) && msg.images[plotIndex] !== undefined) {
                     msg.images[plotIndex] = newImageUrl;
                 }
-                if (!Array.isArray(msg.codeBlocks)) {
-                    msg.codeBlocks = [];
+                if (Array.isArray(msg.codeBlocks)) {
+                    msg.codeBlocks[plotIndex] = code;
                 }
-                msg.codeBlocks[plotIndex] = code;
                 this.saveChatHistory(history);
             }
         } catch (e) {
@@ -809,7 +882,7 @@ plt.show()`;
     renderToolLogs(logs) {
         if (!Array.isArray(logs) || logs.length === 0) return '';
         const logItems = logs.map(l =>
-            `<div class="chat-tool-log-item">${l}</div>`
+            `<div class="chat-tool-log-item">${escapeHtml(l)}</div>`
         ).join('');
         return `<details class="chat-tool-logs-details"><summary class="chat-tool-logs-summary">View Tool Execution Steps (${logs.length})</summary>${logItems}</details>`;
     }
@@ -824,7 +897,7 @@ plt.show()`;
           <div class="chat-mermaid-header">
             <span><i class="fa-solid ${conf.icon} chat-mermaid-title-icon"></i>${conf.title}</span>
             <div class="chat-mermaid-actions">
-              <button class="button icon-button chat-pin-chart-btn" id="pin-${chartId}" title="Pin to Insight Canvas"><i class="fa-solid fa-thumbtack"></i> Pin</button>
+              <button class="button icon-button chat-pin-chart-btn" id="pin-${chartId}" title="Pin to Canvas"><i class="fa-solid fa-thumbtack" aria-hidden="true"></i> Pin</button>
               <button class="button icon-button" id="copy-${chartId}" title="${conf.copyTitle}"><i class="fa-regular fa-copy"></i> Copy</button>
               <button class="button icon-button" id="open-${chartId}" title="${conf.openTitle}"><i class="fa-solid fa-arrow-up-right-from-square"></i> Open</button>
             </div>
@@ -863,18 +936,16 @@ plt.show()`;
                             specObj = {};
                         }
                     }
-                    const activeData = (data && Array.isArray(data)) ? data : (typeof this.getData === 'function' ? this.getData() : []);
-                    if (specObj && (!specObj.data || !specObj.data.values || specObj.data.values.length === 0) && activeData && activeData.length > 0) {
-                        specObj = JSON.parse(JSON.stringify(specObj));
-                        specObj.data = { values: activeData };
-                    }
-                    const title = (specObj && typeof specObj.title === 'string' ? specObj.title : null) || 'Vega-Lite Chart';
+                    const specCopy = JSON.parse(JSON.stringify(specObj || {}));
+                    const hasInlineValues = Array.isArray(specCopy.data?.values) && specCopy.data.values.length > 0;
+                    const title = (specCopy && typeof specCopy.title === 'string' ? specCopy.title : null) || 'Vega-Lite Chart';
+                    const payload = hasInlineValues ? { spec: specCopy } : { spec: specCopy, dataRef: 'active-dataset' };
 
                     window.dispatchEvent(new CustomEvent('dataviz:pin-card', {
                         detail: {
                             type: 'vega',
                             title,
-                            payload: { spec: specObj },
+                            payload,
                             source: { origin: 'agent', datasetName: currentDatasetName, timestamp: Date.now() }
                         }
                     }));
@@ -905,7 +976,7 @@ plt.show()`;
                 await conf.render(targetEl, content, this);
             } catch (e) {
                 console.warn(`${conf.title} render error:`, e);
-                targetEl.innerHTML = `<div class="chat-diagram-render-error">${conf.title} rendering error: ${e.message || String(e)}</div>`;
+                targetEl.innerHTML = `<div class="chat-diagram-render-error">${escapeHtml(conf.title)} rendering error: ${escapeHtml(e.message || String(e))}</div>`;
             }
             this.scrollChatToBottom();
         }, 50);
@@ -1103,7 +1174,7 @@ plt.show()`;
         const proposalsHtml = (proposals || []).map(p => this.renderColumnProposalCard(p)).join('');
 
         const pinBtnHtml = content ? `
-            <button class="chat-msg-pin-btn button icon-button" title="Pin finding to Insight Canvas">
+            <button class="chat-msg-pin-btn button icon-button" title="Pin finding to Canvas">
                 <i class="fa-solid fa-thumbtack"></i>
             </button>` : '';
 
@@ -1125,7 +1196,13 @@ plt.show()`;
         welcome.className = 'message agent';
         welcome.id = 'agent-status-msg';
         welcome.innerHTML = this.getWelcomeMessageHtml();
-        this.messagesContainer.prepend(welcome);
+        if (typeof this.messagesContainer.prepend === 'function') {
+            this.messagesContainer.prepend(welcome);
+        } else if (typeof this.messagesContainer.insertBefore === 'function') {
+            this.messagesContainer.insertBefore(welcome, this.messagesContainer.firstChild || null);
+        } else {
+            this.messagesContainer.appendChild?.(welcome);
+        }
     }
 
     renderStoredMessages() {
@@ -1246,10 +1323,17 @@ plt.show()`;
             return;
         }
 
-        const apiKey = localStorage.getItem('ai_api_key') || undefined;
-        const baseUrl = localStorage.getItem('ai_base_url') || undefined;
-        const model = localStorage.getItem('ai_model') || undefined;
-        const apiVersion = localStorage.getItem('ai_api_version') || undefined;
+        const {
+            apiKey: rawApiKey,
+            baseUrl: rawBaseUrl,
+            model: rawModel,
+            apiVersion: rawApiVersion,
+            directBrowser: isDirectBrowser
+        } = getLlmConfig(this.serverSettings || {});
+        const apiKey = rawApiKey || undefined;
+        const baseUrl = rawBaseUrl || undefined;
+        const model = rawModel || undefined;
+        const apiVersion = rawApiVersion || undefined;
 
         // Client-side quick response check & SQL execution via DuckDB-Wasm
         const lowerText = text.toLowerCase().trim();
@@ -1271,10 +1355,14 @@ plt.show()`;
                 clientLog = `DuckDB-Wasm Error: ${sqlErr.message}`;
             }
         } else if (/^(columns|list columns|what are the columns|show columns)\??$/i.test(lowerText)) {
-            clientAnswer = ClientDataTools.listColumns(data);
+            const cols = data && data.length > 0 ? Object.keys(data[0]).filter(c => !isInternalColumn(c)) : [];
+            clientAnswer = cols.length > 0 ? `Columns: ${cols.join(', ')}` : 'No columns found';
             clientLog = `Client-Side Tool: listColumns() -> ${clientAnswer}`;
         } else if (/^(info|dataset info|get info|describe dataset|shape)\??$/i.test(lowerText)) {
-            clientAnswer = `\`\`\`text\n${ClientDataTools.getInfo(data)}\n\`\`\``;
+            const cols = data && data.length > 0 ? Object.keys(data[0]).filter(c => !isInternalColumn(c)) : [];
+            clientAnswer = cols.length > 0
+                ? `\`\`\`text\nShape: ${data.length} rows × ${cols.length} columns\nColumns: ${cols.join(', ')}\n\`\`\``
+                : `\`\`\`text\nEmpty dataset\n\`\`\``;
             clientLog = `Client-Side Tool: getInfo()`;
         }
 
@@ -1300,14 +1388,7 @@ plt.show()`;
 
         const isLocal = baseUrl && (baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1'));
         if (!apiKey && !isLocal && !this.agentAvailable && !this.usesServerKey) {
-            agentMsg.innerHTML = '<div class="markdown-content"><p><b>No API Key configured.</b> Please open <a href="#" id="agent-chat-settings-link" class="agent-settings-link">Settings (⚙️)</a> and enter your API key to use the AI Agent.</p></div>';
-            const link = document.getElementById('agent-chat-settings-link');
-            if (link) {
-                link.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    this.openSettingsModal();
-                });
-            }
+            this.renderNoApiKeyNotice(agentMsg);
             this.setChatBusy(false);
             return;
         }
@@ -1337,17 +1418,9 @@ plt.show()`;
             let collectedProposals = [];
             let collectedPlots = [];
 
-            const isDirectBrowser = localStorage.getItem('ai_direct_browser') === 'true';
             if (isDirectBrowser) {
                 if (!apiKey && (!baseUrl || (!baseUrl.includes('localhost') && !baseUrl.includes('127.0.0.1')))) {
-                    agentMsg.innerHTML = '<div class="markdown-content"><p><b>No API Key configured.</b> Please open <a href="#" id="agent-chat-settings-link" class="agent-settings-link">Settings (⚙️)</a> and enter your API key to use the AI Agent.</p></div>';
-                    const link = document.getElementById('agent-chat-settings-link');
-                    if (link) {
-                        link.addEventListener('click', (e) => {
-                            e.preventDefault();
-                            this.openSettingsModal();
-                        });
-                    }
+                    this.renderNoApiKeyNotice(agentMsg);
                     this.setChatBusy(false);
                     return;
                 }
@@ -1365,7 +1438,7 @@ plt.show()`;
                     activeSkills: this.allSkills.length ? getActiveSkills(this.allSkills) : undefined,
                     duckdbEngine: window.duckdbEngine,
                     onProgress: ({ step, toolNames }) => {
-                        agentMsg.innerHTML = `<div class="chat-analyzing-indicator"><i class="fa-solid fa-bolt text-primary-icon"></i><span>[Step ${step}] Executing in-browser query (${toolNames})...</span></div>`;
+                        agentMsg.innerHTML = `<div class="chat-analyzing-indicator"><i class="fa-solid fa-bolt text-primary-icon"></i><span>[Step ${step}] Executing in-browser query (${escapeHtml(toolNames)})...</span></div>`;
                         this.scrollChatToBottom();
                     }
                 });
@@ -1384,14 +1457,7 @@ plt.show()`;
                         const errData = await response.json().catch(() => ({}));
                         const errDetail = errData.detail || 'Agent service returned an error';
                         if (response.status === 400 && errDetail.includes("No API Key")) {
-                            agentMsg.innerHTML = '<div class="markdown-content"><p><b>No API Key configured.</b> Please open <a href="#" id="agent-chat-settings-link" class="agent-settings-link">Settings (⚙️)</a> and enter your API key to use the AI Agent.</p></div>';
-                            const link = document.getElementById('agent-chat-settings-link');
-                            if (link) {
-                                link.addEventListener('click', (e) => {
-                                    e.preventDefault();
-                                    this.openSettingsModal();
-                                });
-                            }
+                            this.renderNoApiKeyNotice(agentMsg);
                             this.setChatBusy(false);
                             return;
                         }
@@ -1405,7 +1471,7 @@ plt.show()`;
 
                     if (result.status === 'requires_action' && result.tool_calls && result.tool_calls.length > 0) {
                         const toolNames = result.tool_calls.map(t => t.name).join(', ');
-                        agentMsg.innerHTML = `<div class="chat-analyzing-indicator"><i class="fa-solid fa-bolt text-primary-icon"></i><span>Executing in-browser analytical query (${toolNames})...</span></div>`;
+                        agentMsg.innerHTML = `<div class="chat-analyzing-indicator"><i class="fa-solid fa-bolt text-primary-icon"></i><span>Executing in-browser analytical query (${escapeHtml(toolNames)})...</span></div>`;
                         this.scrollChatToBottom();
 
                         const toolResults = [];
@@ -1415,10 +1481,7 @@ plt.show()`;
                             let outputStr = '';
                             try {
                                 if (window.duckdbEngine && window.duckdbEngine.isReady()) {
-                                    if (callName === 'execute_sql') {
-                                        const query = callArgs.query || callArgs.sql || '';
-                                        outputStr = await window.duckdbEngine.executeSQL(query);
-                                    } else if (callName === 'generate_python_chart') {
+                                    if (callName === 'generate_python_chart') {
                                         const sqlQuery = callArgs.sql_query || callArgs.query || callArgs.sql || '';
                                         const pythonCode = callArgs.python_code || callArgs.code || '';
                                         if (!sqlQuery || !pythonCode) {
@@ -1523,59 +1586,16 @@ plt.show()`;
                                             }
                                             outputStr = out;
                                         }
-                                    } else if (callName === 'propose_column') {
-                                        const colName = callArgs.column_name || callArgs.column || callArgs.name || '';
-                                        const expr = callArgs.sql_expression || callArgs.expression || callArgs.expr || callArgs.sql || '';
-                                        if (window.duckdbEngine && typeof window.duckdbEngine.dryRunExpression === 'function') {
-                                            const dryRun = await window.duckdbEngine.dryRunExpression(colName, expr);
-                                            if (dryRun && dryRun.valid) {
-                                                collectedProposals.push(dryRun);
-                                            }
-                                            outputStr = JSON.stringify(dryRun);
-                                        } else {
-                                            outputStr = JSON.stringify({ valid: false, error: 'DuckDB engine not ready on client.' });
-                                        }
-                                    } else if (callName === 'audit_dataset') {
-                                        outputStr = await window.duckdbEngine.auditDataset();
-                                    } else if (callName === 'summarize_dataset') {
-                                        outputStr = await window.duckdbEngine.summarizeDataset();
-                                    } else if (callName === 'get_statistics') {
-                                        const stats = await window.duckdbEngine.getStatistics(callArgs.columns || (callArgs.column ? [callArgs.column] : null));
-                                        outputStr = JSON.stringify(stats, null, 2);
-                                    } else if (callName === 'calculate_correlation') {
-                                        const corr = await window.duckdbEngine.calculateCorrelation(callArgs.col_a, callArgs.col_b);
-                                        outputStr = JSON.stringify(corr, null, 2);
-                                    } else if (callName === 'get_unique_values') {
-                                        const col = callArgs.column || (callArgs.columns && callArgs.columns[0]);
-                                        if (col) {
-                                            const rows = await window.duckdbEngine.queryRows(`SELECT DISTINCT "${col}" FROM dataset WHERE "${col}" IS NOT NULL LIMIT 50;`);
-                                            outputStr = JSON.stringify(rows.map(r => r[col]), null, 2);
-                                        } else {
-                                            outputStr = 'Error: column not specified';
-                                        }
-                                    } else if (callName === 'calculate_sum') {
-                                        const col = callArgs.column || (callArgs.columns && callArgs.columns[0]);
-                                        const rows = await window.duckdbEngine.queryRows(`SELECT SUM("${col}") AS total FROM dataset;`);
-                                        outputStr = JSON.stringify(rows[0] || {}, null, 2);
-                                    } else if (callName === 'calculate_mean') {
-                                        const col = callArgs.column || (callArgs.columns && callArgs.columns[0]);
-                                        const rows = await window.duckdbEngine.queryRows(`SELECT AVG("${col}") AS mean FROM dataset;`);
-                                        outputStr = JSON.stringify(rows[0] || {}, null, 2);
-                                    } else if (callName === 'get_group_summary') {
-                                        const grp = callArgs.group_col || callArgs.group;
-                                        const aggCol = callArgs.agg_col || callArgs.column;
-                                        const func = (callArgs.agg_func || 'mean').toUpperCase() === 'MEAN' ? 'AVG' : (callArgs.agg_func || 'sum').toUpperCase();
-                                        const rows = await window.duckdbEngine.queryRows(`SELECT "${grp}", ${func}("${aggCol}") AS metric FROM dataset GROUP BY "${grp}" ORDER BY metric DESC LIMIT 25;`);
-                                        outputStr = JSON.stringify(rows, null, 2);
-                                    } else if (callName === 'list_columns') {
-                                        const schema = await window.duckdbEngine.getSchema();
-                                        outputStr = JSON.stringify(schema.map(c => c.name));
-                                    } else if (callName === 'get_info') {
-                                        const cnt = await window.duckdbEngine.getRowCount();
-                                        const schema = await window.duckdbEngine.getSchema();
-                                        outputStr = `Table: dataset (${cnt} rows, ${schema.length} columns)\n` + schema.map(c => `${c.name}: ${c.type}`).join('\n');
                                     } else {
-                                        outputStr = `Executed ${callName} on client.`;
+                                        outputStr = await executeBrowserTool(callName, callArgs, window.duckdbEngine);
+                                        if (callName === 'propose_column') {
+                                            try {
+                                                const dryRun = JSON.parse(outputStr);
+                                                if (dryRun && dryRun.valid) {
+                                                    collectedProposals.push(dryRun);
+                                                }
+                                            } catch { }
+                                        }
                                     }
                                 } else {
                                     outputStr = 'Error: DuckDB engine not ready on client.';
@@ -1599,6 +1619,7 @@ plt.show()`;
                             api_key: apiKey || undefined,
                             base_url: baseUrl || undefined,
                             model: model || undefined,
+                            api_version: apiVersion || undefined,
                             active_skills: this.allSkills.length ? getActiveSkills(this.allSkills) : undefined
                         };
                     } else {
@@ -1656,8 +1677,6 @@ plt.show()`;
             agentMsg.innerHTML = this.renderAgentMessageContent({
                 content: displayMarkdown,
                 plots: plots,
-                images: plots.map(p => p.image),
-                codeBlocks: plots.map(p => p.code),
                 mermaidCode: mermaidCode,
                 chartId: chartId,
                 vegaSpec: vegaSpec,
@@ -1669,7 +1688,8 @@ plt.show()`;
             if (mermaidCode && chartId) {
                 this.initMermaidDiagram(chartId, mermaidCode);
             }
-            const agentVegaData = (vegaSpec && this.getData) ? (this.getData() || []).slice(0, 300) : null;
+            const needsVegaData = Boolean(vegaSpec && !hasInlineVegaValues(vegaSpec));
+            const agentVegaData = (needsVegaData && this.getData) ? (this.getData() || []).slice(0, 300) : null;
             if (vegaSpec && vegaId) {
                 this.initVegaDiagram(vegaId, vegaSpec, agentVegaData);
             }
@@ -1685,13 +1705,11 @@ plt.show()`;
                 role: 'agent',
                 content: displayMarkdown,
                 plots: plots,
-                images: plots.map(p => p.image),
-                codeBlocks: plots.map(p => p.code),
                 mermaidCode: mermaidCode,
                 mermaidId: chartId,
                 vegaSpec: vegaSpec,
                 vegaId: vegaId,
-                vegaData: agentVegaData,
+                ...(agentVegaData ? { vegaData: agentVegaData } : {}),
                 logs: result.logs || [],
                 timestamp: msgTimestamp,
                 proposals: collectedProposals
@@ -1701,7 +1719,7 @@ plt.show()`;
             this.updateOnlineChip();
 
         } catch (error) {
-            agentMsg.innerHTML = `<div class="chat-message-error"><i class="fa-solid fa-triangle-exclamation"></i><span>Error: ${error.message || String(error)}</span></div>`;
+            agentMsg.innerHTML = `<div class="chat-message-error"><i class="fa-solid fa-triangle-exclamation"></i><span>Error: ${escapeHtml(error.message || String(error))}</span></div>`;
         } finally {
             this.setChatBusy(false);
         }
@@ -1752,6 +1770,12 @@ plt.show()`;
 
         if (this.messagesContainer) {
             this.messagesContainer.addEventListener('click', (e) => {
+                const starterBtn = e.target.closest('.agent-starter-btn');
+                if (starterBtn) {
+                    this.onStartAutoExplore?.();
+                    return;
+                }
+
                 const chip = e.target.closest('.agent-prompt-chip');
                 if (chip && chip.dataset.prompt) {
                     if (this.chatInput) {
@@ -1773,8 +1797,8 @@ plt.show()`;
 
                     (async () => {
                         try {
-                            if (window.datasetStore && typeof window.datasetStore.applyColumnMutation === 'function') {
-                                await window.datasetStore.applyColumnMutation(colName, expr);
+                            if (this.onApplyColumn) {
+                                await this.onApplyColumn(colName, expr);
                             } else if (window.duckdbEngine && typeof window.duckdbEngine.addColumnExpression === 'function') {
                                 await window.duckdbEngine.addColumnExpression(colName, expr);
                             }
@@ -1831,11 +1855,15 @@ plt.show()`;
         }
 
         if (this.skillsBtn) this.skillsBtn.addEventListener('click', () => this.openSkillsModal());
+        if (this.draftStoryBtn) {
+            this.draftStoryBtn.addEventListener('click', () => {
+                const prompt = this.chatInput?.value?.trim() || '';
+                if (this.chatInput && prompt) this.chatInput.value = '';
+                this.onStartAutoExplore?.(prompt);
+            });
+        }
         if (this.skillsConfirmBtn) this.skillsConfirmBtn.addEventListener('click', () => this.closeSkillsModal(true));
         if (this.skillsCancelBtn) this.skillsCancelBtn.addEventListener('click', () => this.closeSkillsModal(false));
-        if (this.skillsModal) this.skillsModal.addEventListener('click', (e) => {
-            if (e.target === this.skillsModal) this.closeSkillsModal(false);
-        });
 
         // Jump to chat message listener from Canvas
         window.addEventListener('dataviz:jump-chat', async (e) => {
@@ -1959,9 +1987,11 @@ plt.show()`;
 
                 const el = document.createElement('div');
                 el.className = `chat-history-item${isActive ? ' active' : ''}`;
+                const safeTitle = escapeHtml(item.title);
+                const safeSessionId = escapeHtml(item.sessionId);
                 el.innerHTML = `
                     <div class="chat-history-item-info">
-                        <span class="chat-history-item-title" title="${item.title}">${item.title}</span>
+                        <span class="chat-history-item-title" title="${safeTitle}">${safeTitle}</span>
                         <div class="chat-history-item-meta">
                             <span><i class="fa-regular fa-clock"></i> ${dateStr}</span>
                             <span>•</span>
@@ -1969,7 +1999,7 @@ plt.show()`;
                         </div>
                     </div>
                     <div class="chat-history-item-actions">
-                        <button type="button" class="chat-history-item-delete-btn" title="Delete conversation" data-id="${item.sessionId}">
+                        <button type="button" class="chat-history-item-delete-btn" title="Delete conversation" data-id="${safeSessionId}">
                             <i class="fa-solid fa-trash-can"></i>
                         </button>
                     </div>
@@ -2008,7 +2038,7 @@ plt.show()`;
             skills = getActiveSkills(this.allSkills);
         } else {
             try {
-                const raw = localStorage.getItem('agent_active_skills_v1');
+                const raw = localStorage.getItem(AGENT_SKILLS_STORAGE_KEY);
                 if (raw) skills = JSON.parse(raw);
             } catch (_) { }
         }

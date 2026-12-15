@@ -106,7 +106,6 @@ export function renderSkillsModal(listEl, allSkills, activeIds) {
                 card.classList.remove('active');
             }
         });
-        setActiveSkills(currentActive);
     };
 
     allSkills.forEach(skill => {
