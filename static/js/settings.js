@@ -33,13 +33,20 @@ function removeStorage(key) {
     }
 }
 
+const LEGACY_PRESET_ALIASES = {
+    'deepseek-flash': 'deepseek',
+    'openai-gpt56-terra': 'openai',
+    'gemini-flash': 'google',
+    'anthropic-sonnet': 'anthropic'
+};
+
 /**
  * Returns normalized LLM settings from localStorage with server preset fallbacks.
  */
 export function getLlmConfig(serverDefaults = _cachedServerDefaults) {
     const defaults = serverDefaults || {};
     const hasServerConfig = Boolean(defaults.has_server_config);
-    const defaultPresetId = defaults.defaultPresetId || 'deepseek-flash';
+    const defaultPresetId = defaults.defaultPresetId || 'openai';
     const serverDefaultPreset = defaults.default_preset || (hasServerConfig ? 'custom' : defaultPresetId);
 
     const presetsMap = defaults.presetsMap || (Array.isArray(defaults.presets)
@@ -54,8 +61,11 @@ export function getLlmConfig(serverDefaults = _cachedServerDefaults) {
         : {});
 
     let preset = readStorage('ai_preset').trim();
+    if (LEGACY_PRESET_ALIASES[preset]) {
+        preset = LEGACY_PRESET_ALIASES[preset];
+    }
     const knownPreset = Boolean(presetsMap[preset] || preset === 'custom');
-    if (!preset || (hasServerConfig && (preset === 'deepseek-flash' || (Object.keys(presetsMap).length > 0 && !knownPreset)))) {
+    if (!preset || (hasServerConfig && Object.keys(presetsMap).length > 0 && !knownPreset)) {
         preset = serverDefaultPreset;
     }
 
@@ -65,23 +75,23 @@ export function getLlmConfig(serverDefaults = _cachedServerDefaults) {
 
     const fallbackBaseUrl = (hasServerConfig && serverBaseUrl)
         || (preset === 'custom' && serverBaseUrl)
-        || serverBaseUrl
         || presetConfig?.baseUrl
-        || 'https://api.deepseek.com';
+        || serverBaseUrl
+        || 'https://api.openai.com/v1';
 
     const fallbackModel = (hasServerConfig && serverModel)
         || (preset === 'custom' && serverModel)
-        || serverModel
         || presetConfig?.model
-        || 'deepseek-flash';
+        || serverModel
+        || '';
 
     let baseUrl = readStorage('ai_base_url').trim();
-    if (!baseUrl || (hasServerConfig && baseUrl === 'https://api.deepseek.com')) {
+    if (!baseUrl) {
         baseUrl = fallbackBaseUrl;
     }
 
     let model = readStorage('ai_model').trim();
-    if (!model || (hasServerConfig && model === 'deepseek-flash')) {
+    if (!model) {
         model = fallbackModel;
     }
 
@@ -156,6 +166,9 @@ export class SettingsManager {
 
         this.testConnectionBtn = document.getElementById('test-connection-btn');
         this.pingStatus = document.getElementById('ai-ping-status');
+        this.modelDatalist = document.getElementById('ai-model-datalist');
+        this.providerNotice = document.getElementById('ai-provider-notice');
+        this._catalogCache = {};
     }
 
     async init() {
@@ -185,9 +198,11 @@ export class SettingsManager {
                         this.presets[id] = {
                             id,
                             name: p.name,
-                            model: p.model,
+                            model: p.model || '',
                             baseUrl: p.base_url || p.baseUrl,
-                            apiVersion: p.api_version || p.apiVersion || ''
+                            apiVersion: p.api_version || p.apiVersion || '',
+                            placeholder: p.placeholder || '',
+                            notice: p.notice || ''
                         };
                         if (p.default && !data.has_server_config) this.defaultPresetId = id;
 
@@ -235,10 +250,55 @@ export class SettingsManager {
         return activeBtn ? activeBtn.dataset.mode : 'server';
     }
 
+    async refreshModelCatalog(presetId) {
+        if (!this.modelDatalist) return;
+        this.modelDatalist.innerHTML = '';
+        if (!presetId || presetId === 'custom') return;
+
+        let models = this._catalogCache[presetId];
+        if (!models) {
+            try {
+                const resp = await fetch(`/models/catalog?provider=${encodeURIComponent(presetId)}`);
+                if (resp.ok) {
+                    const data = await resp.json();
+                    models = Array.isArray(data.models) ? data.models : [];
+                    this._catalogCache[presetId] = models;
+                }
+            } catch {
+                models = [];
+            }
+        }
+        if (!Array.isArray(models) || this.presetSelect?.value !== presetId) return;
+        const frag = document.createDocumentFragment();
+        models.forEach(m => {
+            const opt = document.createElement('option');
+            opt.value = m.id;
+            if (m.name && m.name !== m.id) opt.label = m.name;
+            frag.appendChild(opt);
+        });
+        this.modelDatalist.appendChild(frag);
+    }
+
     updateContextualFields() {
         const preset = this.presetSelect ? this.presetSelect.value : '';
+        const presetMeta = this.presets[preset] || {};
         const isAzure = preset === 'azure-openai' || preset.includes('azure');
         const isCustom = preset === 'custom';
+
+        if (this.providerNotice) {
+            if (presetMeta.notice) {
+                this.providerNotice.textContent = presetMeta.notice;
+                this.providerNotice.classList.remove('hidden');
+            } else {
+                this.providerNotice.textContent = '';
+                this.providerNotice.classList.add('hidden');
+            }
+        }
+
+        if (this.modelNameInput) {
+            this.modelNameInput.placeholder = presetMeta.placeholder
+                || (isAzure ? 'Your Azure deployment name' : 'Enter or pick a model');
+        }
 
         // Advanced parameters drawer is available for all configurations
         if (this.advSection) this.advSection.style.display = 'block';
@@ -292,6 +352,7 @@ export class SettingsManager {
 
         this.setRouteMode(cfg.directBrowser ? 'browser' : 'server');
         this.updateContextualFields();
+        this.refreshModelCatalog(cfg.preset);
 
         if (this.pingStatus) {
             this.pingStatus.style.display = 'none';
@@ -427,6 +488,7 @@ export class SettingsManager {
                     }
                 }
                 this.updateContextualFields();
+                this.refreshModelCatalog(preset);
                 if (this.pingStatus) this.pingStatus.style.display = 'none';
             });
         }

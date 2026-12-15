@@ -104,8 +104,8 @@
                             <div class="dropdown-item-icon-box"><i class="fa-solid fa-table-columns"
                                     aria-hidden="true"></i></div>
                             <div class="dropdown-item-text-group">
-                                <span class="dropdown-item-label">Transform &amp; Edit Columns</span>
-                                <span class="dropdown-item-sub">Rename and alter columns, cast types</span>
+                                <span class="dropdown-item-label">Edit Data</span>
+                                <span class="dropdown-item-sub">Rename columns or cast types</span>
                             </div>
                         </div>
                     </button>
@@ -1045,23 +1045,50 @@
             <!-- Insight Canvas (Infinite 2D Storytelling Workspace) -->
             <div id="canvas-container" class="vis-container hidden">
                 <div id="canvas-control-dock" class="sidebars-controls-pill canvas-floating-dock">
-                    <button id="canvas-add-note-btn" class="icon-button copilot-header-btn" title="Add Text">
-                        <i class="fa-solid fa-font"></i><span>Text</span>
+                    <button id="canvas-add-note-btn" class="icon-button copilot-header-btn dock-icon-btn"
+                        title="Add Text" aria-label="Add Text" data-tooltip="Add Text">
+                        <i class="fa-solid fa-font" aria-hidden="true"></i>
                     </button>
-                    <button id="canvas-arrange-btn" class="icon-button copilot-header-btn"
-                        title="Auto-arrange cards in grid">
-                        <i class="fa-solid fa-table-cells-large"></i><span>Tidy</span>
+                    <div class="canvas-shape-picker">
+                        <button id="canvas-add-shape-btn" class="icon-button copilot-header-btn dock-icon-btn"
+                            title="Add Shape" aria-label="Add Shape" data-tooltip="Add Shape"
+                            aria-expanded="false" aria-haspopup="true">
+                            <i class="fa-solid fa-shapes" aria-hidden="true"></i>
+                        </button>
+                        <div id="canvas-shape-menu" class="canvas-shape-menu hidden" role="menu" aria-label="Add shape">
+                            <button type="button" class="canvas-shape-opt" data-shape="arrow" title="Arrow" aria-label="Arrow" data-tooltip="Arrow">
+                                <i class="fa-solid fa-arrow-right-long" aria-hidden="true"></i>
+                            </button>
+                            <button type="button" class="canvas-shape-opt" data-shape="line" title="Line" aria-label="Line" data-tooltip="Line">
+                                <i class="fa-solid fa-minus" aria-hidden="true"></i>
+                            </button>
+                            <button type="button" class="canvas-shape-opt" data-shape="rect" title="Rectangle" aria-label="Rectangle" data-tooltip="Rectangle">
+                                <i class="fa-regular fa-square" aria-hidden="true"></i>
+                            </button>
+                            <button type="button" class="canvas-shape-opt" data-shape="circle" title="Circle" aria-label="Circle" data-tooltip="Circle">
+                                <i class="fa-regular fa-circle" aria-hidden="true"></i>
+                            </button>
+                            <button type="button" class="canvas-shape-opt" data-shape="triangle" title="Triangle" aria-label="Triangle" data-tooltip="Triangle">
+                                <i class="fa-solid fa-play fa-rotate-270" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="canvas-dock-divider" aria-hidden="true"></div>
+                    <button id="canvas-arrange-btn" class="icon-button copilot-header-btn dock-icon-btn"
+                        title="Tidy Grid" aria-label="Tidy Grid" data-tooltip="Tidy Grid">
+                        <i class="fa-solid fa-table-cells-large" aria-hidden="true"></i>
                     </button>
-                    <button id="canvas-fit-btn" class="icon-button copilot-header-btn" title="Fit all cards in view">
-                        <i class="fa-solid fa-expand"></i><span>Fit</span>
+                    <button id="canvas-fit-btn" class="icon-button copilot-header-btn dock-icon-btn"
+                        title="Fit All" aria-label="Fit All" data-tooltip="Fit All">
+                        <i class="fa-solid fa-expand" aria-hidden="true"></i>
                     </button>
-                    <div class="nav-separator-dot"></div>
+                    <div class="canvas-dock-divider" aria-hidden="true"></div>
                     <div class="canvas-zoom-group" role="group" aria-label="Canvas zoom controls">
                         <button id="canvas-zoom-out-btn" class="icon-button copilot-header-btn" title="Zoom Out"
-                            aria-label="Zoom Out"><i class="fa-solid fa-minus" aria-hidden="true"></i></button>
+                            aria-label="Zoom Out" data-tooltip="Zoom Out"><i class="fa-solid fa-minus" aria-hidden="true"></i></button>
                         <span id="canvas-zoom-level" class="canvas-zoom-text">100%</span>
                         <button id="canvas-zoom-in-btn" class="icon-button copilot-header-btn" title="Zoom In"
-                            aria-label="Zoom In"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>
+                            aria-label="Zoom In" data-tooltip="Zoom In"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>
                     </div>
                 </div>
                 <div id="canvas-world"></div>
@@ -1252,6 +1279,7 @@
                         <select id="ai-preset-select" class="control-select">
                             <option value="custom">Custom Configuration</option>
                         </select>
+                        <span class="settings-route-hint hidden" id="ai-provider-notice"></span>
                     </div>
 
                     <div class="control-group">
@@ -1276,12 +1304,14 @@
                         <label for="ai-base-url" id="ai-endpoint-label" class="settings-form-label">Endpoint
                             Hostname</label>
                         <input type="text" id="ai-base-url" class="control-input font-mono"
-                            placeholder="my-resource.openai.azure.com" value="https://api.deepseek.com">
+                            placeholder="my-resource.openai.azure.com" value="">
                     </div>
 
                     <div class="control-group" id="ai-model-group">
                         <label for="ai-model-name" id="ai-model-name-label" class="settings-form-label">Model Name</label>
-                        <input type="text" id="ai-model-name" class="control-input font-mono" value="deepseek-chat">
+                        <input type="text" id="ai-model-name" class="control-input font-mono"
+                            list="ai-model-datalist" placeholder="Enter or pick a model">
+                        <datalist id="ai-model-datalist"></datalist>
                     </div>
 
                     <div class="control-group" id="ai-api-key-group">
@@ -1301,7 +1331,7 @@
                             <div class="control-group" id="ai-adv-base-url-group">
                                 <label for="ai-adv-base-url" class="settings-form-label">Base URL</label>
                                 <input type="text" id="ai-adv-base-url" class="control-input font-mono"
-                                    placeholder="https://api.deepseek.com">
+                                    placeholder="https://api.openai.com/v1">
                             </div>
                             <div class="control-group" id="ai-api-version-group">
                                 <label for="ai-api-version" class="settings-form-label">API Version</label>

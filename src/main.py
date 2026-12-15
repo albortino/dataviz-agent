@@ -6,6 +6,7 @@ from typing import Optional, List, Any
 import pandas as pd
 import os
 import json
+import time
 import requests
 import re
 
@@ -41,8 +42,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-DEFAULT_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.deepseek.com")
-DEFAULT_MODEL_NAME = os.getenv("LLM_MODEL", "deepseek-flash")
+DEFAULT_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
+DEFAULT_MODEL_NAME = os.getenv("LLM_MODEL", "")
 DEFAULT_API_KEY = os.getenv("LLM_API_KEY") or ""
 DEFAULT_API_VERSION = os.getenv("AZURE_OPENAI_API_VERSION", os.getenv("LLM_API_VERSION", "2024-10-21"))
 
@@ -241,50 +242,148 @@ def validate_key(request: ValidateKeyRequest):
 
 PROVIDER_PRESETS = [
     {
-        "id": "deepseek-flash",
-        "name": "DeepSeek Flash",
-        "model": "deepseek-flash",
-        "base_url": "https://api.deepseek.com",
+        "id": "openai",
+        "name": "OpenAI",
+        "model": "",
+        "base_url": "https://api.openai.com/v1",
+        "catalog_id": "openai",
+        "placeholder": "e.g. gpt-4o, o3-mini",
         "default": True
+    },
+    {
+        "id": "anthropic",
+        "name": "Anthropic",
+        "model": "",
+        "base_url": "https://api.anthropic.com/v1",
+        "catalog_id": "anthropic",
+        "placeholder": "e.g. claude-sonnet-4-5"
+    },
+    {
+        "id": "google",
+        "name": "Google Gemini",
+        "model": "",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "catalog_id": "google",
+        "placeholder": "e.g. gemini-2.5-flash"
+    },
+    {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "model": "",
+        "base_url": "https://api.deepseek.com",
+        "catalog_id": "deepseek",
+        "placeholder": "e.g. deepseek-chat, deepseek-reasoner"
+    },
+    {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "model": "",
+        "base_url": "https://openrouter.ai/api/v1",
+        "catalog_id": "openrouter",
+        "placeholder": "e.g. openrouter/auto"
     },
     {
         "id": "azure-openai",
         "name": "Azure OpenAI",
-        "model": "gpt-4o",
+        "model": "",
         "base_url": "https://<your-resource>.openai.azure.com",
-        "api_version": "2024-10-21"
+        "api_version": "2024-10-21",
+        "catalog_id": "azure",
+        "placeholder": "Your Azure deployment name"
     },
     {
-        "id": "openai-gpt56-terra",
-        "name": "OpenAI GPT-5.6 Terra",
-        "model": "gpt-5.6-terra",
-        "base_url": "https://api.openai.com/v1"
+        "id": "groq",
+        "name": "Groq",
+        "model": "",
+        "base_url": "https://api.groq.com/openai/v1",
+        "catalog_id": "groq",
+        "placeholder": "e.g. llama-3.3-70b-versatile"
     },
     {
-        "id": "gemini-flash",
-        "name": "Google Gemini Flash",
-        "model": "gemini-3.8-flash",
-        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/"
+        "id": "mistral",
+        "name": "Mistral AI",
+        "model": "",
+        "base_url": "https://api.mistral.ai/v1",
+        "catalog_id": "mistral",
+        "placeholder": "e.g. mistral-large-latest"
     },
     {
-        "id": "anthropic-sonnet",
-        "name": "Anthropic Claude Sonnet",
-        "model": "claude-sonnet-5",
-        "base_url": "https://api.anthropic.com/v1"
+        "id": "xai",
+        "name": "xAI (Grok)",
+        "model": "",
+        "base_url": "https://api.x.ai/v1",
+        "catalog_id": "xai",
+        "placeholder": "e.g. grok-3"
+    },
+    {
+        "id": "together",
+        "name": "Together AI",
+        "model": "",
+        "base_url": "https://api.together.xyz/v1",
+        "catalog_id": "togetherai",
+        "placeholder": "e.g. meta-llama/Llama-3.3-70B-Instruct-Turbo"
     },
     {
         "id": "ollama-local",
-        "name": "Ollama Local",
+        "name": "Ollama (Self-Hosted)",
         "model": "",
-        "base_url": "http://localhost:11434/v1"
-    },
-    {
-        "id": "openrouter",
-        "name": "OpenRouter Gateway",
-        "model": "openrouter/auto",
-        "base_url": "https://openrouter.ai/api/v1"
+        "base_url": "http://localhost:11434/v1",
+        "catalog_id": "",
+        "placeholder": "e.g. llama3.2, qwen2.5",
+        "notice": "Self-hosted only: Ollama does not run on this server. Requires your own Ollama instance (use Direct Browser mode if local)."
     }
 ]
+
+_MODEL_CATALOG_CACHE = {"data": None, "fetched_at": 0.0}
+_MODEL_CATALOG_TTL_SECONDS = 6 * 3600
+
+
+def _get_public_model_catalog() -> dict:
+    """Fetches and caches the public models.dev catalog with graceful offline fallback."""
+    now = time.time()
+    if _MODEL_CATALOG_CACHE["data"] is not None and (now - _MODEL_CATALOG_CACHE["fetched_at"]) < _MODEL_CATALOG_TTL_SECONDS:
+        return _MODEL_CATALOG_CACHE["data"]
+    try:
+        resp = requests.get("https://models.dev/api.json", timeout=5)
+        if resp.ok:
+            data = resp.json()
+            if isinstance(data, dict):
+                _MODEL_CATALOG_CACHE["data"] = data
+                _MODEL_CATALOG_CACHE["fetched_at"] = now
+                return data
+    except Exception:
+        pass
+    return _MODEL_CATALOG_CACHE["data"] or {}
+
+
+@app.get("/models/catalog")
+def models_catalog(provider: str = ""):
+    """Returns up-to-date model IDs for a provider from the public models.dev catalog."""
+    preset = next((p for p in PROVIDER_PRESETS if p["id"] == provider), None)
+    catalog_id = preset.get("catalog_id", "") if preset else provider
+    if not catalog_id:
+        return {"provider": provider, "models": []}
+
+    catalog = _get_public_model_catalog()
+    provider_entry = catalog.get(catalog_id)
+    if not isinstance(provider_entry, dict):
+        return {"provider": provider, "models": []}
+
+    raw_models = provider_entry.get("models") or {}
+    items = []
+    for model_id, info in raw_models.items():
+        if not isinstance(info, dict):
+            continue
+        items.append({
+            "id": model_id,
+            "name": info.get("name") or model_id,
+            "release_date": info.get("release_date") or ""
+        })
+    items.sort(key=lambda m: (m["release_date"], m["id"]), reverse=True)
+    return {
+        "provider": provider,
+        "models": [{"id": m["id"], "name": m["name"]} for m in items]
+    }
 
 @app.get("/models")
 def models():

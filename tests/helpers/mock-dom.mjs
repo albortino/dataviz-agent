@@ -357,6 +357,10 @@ export class MockDocument {
         return new MockElement(tag, this);
     }
 
+    createElementNS(_ns, tag) {
+        return new MockElement(tag, this);
+    }
+
     getElementById(id) {
         return this.elementsById.get(id) || null;
     }

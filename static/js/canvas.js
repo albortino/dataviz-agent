@@ -45,12 +45,28 @@ export class CanvasManager {
         this.panY = 0;
         this.nextZIndex = 10;
         this.zoomBehavior = null;
+        this.selectedShapeId = null;
 
         this._toastTimeout = null;
         this._boundPinHandler = (e) => {
             if (e && e.detail) {
                 this.addCard(e.detail);
             }
+        };
+        this._boundCanvasPointerDown = (e) => {
+            if (!this.selectedShapeId) return;
+            if (!e.target?.closest?.('.canvas-shape-node')) {
+                this.selectShape(null);
+            }
+        };
+        this._boundKeyDown = (e) => {
+            if (!this.selectedShapeId) return;
+            if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+            const active = typeof document !== 'undefined' ? document.activeElement : null;
+            if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
+            const id = this.selectedShapeId;
+            this.selectShape(null);
+            this.removeCard(id);
         };
 
         this.init();
@@ -59,6 +75,10 @@ export class CanvasManager {
     init() {
         if (typeof window !== 'undefined') {
             window.addEventListener('dataviz:pin-card', this._boundPinHandler);
+            window.addEventListener('keydown', this._boundKeyDown);
+        }
+        if (this.container) {
+            this.container.addEventListener('pointerdown', this._boundCanvasPointerDown);
         }
 
         this.initD3Zoom();
@@ -69,6 +89,39 @@ export class CanvasManager {
     destroy() {
         if (typeof window !== 'undefined') {
             window.removeEventListener('dataviz:pin-card', this._boundPinHandler);
+            window.removeEventListener('keydown', this._boundKeyDown);
+        }
+        if (this.container) {
+            this.container.removeEventListener('pointerdown', this._boundCanvasPointerDown);
+        }
+    }
+
+    clientToWorld(clientX, clientY) {
+        const rect = this.container?.getBoundingClientRect?.() || { left: 0, top: 0 };
+        const scale = this.currentScale || 1.0;
+        return {
+            x: (clientX - rect.left - (this.panX || 0)) / scale,
+            y: (clientY - rect.top - (this.panY || 0)) / scale
+        };
+    }
+
+    applyCardTransform(cardEl, card) {
+        if (!cardEl || !card) return;
+        const rot = card.type === 'shape' ? (Number(card.payload?.rotation) || 0) : 0;
+        cardEl.style.transform = rot
+            ? `translate3d(${card.x}px, ${card.y}px, 0) rotate(${rot}deg)`
+            : `translate3d(${card.x}px, ${card.y}px, 0)`;
+    }
+
+    selectShape(cardId) {
+        if (this.selectedShapeId && this.selectedShapeId !== cardId) {
+            const prev = this.cards.get(this.selectedShapeId);
+            prev?.el?.classList?.remove('is-selected');
+        }
+        this.selectedShapeId = cardId || null;
+        if (this.selectedShapeId) {
+            const next = this.cards.get(this.selectedShapeId);
+            next?.el?.classList?.add('is-selected');
         }
     }
 
@@ -83,7 +136,7 @@ export class CanvasManager {
                 if (event.type === 'wheel') return true;
                 // Prevent drag-pan when interacting with cards, text notes, or the control dock
                 if (event.target && event.target.closest) {
-                    if (event.target.closest('.canvas-card') || event.target.closest('.canvas-text-note') || event.target.closest('.canvas-floating-dock')) {
+                    if (event.target.closest('.canvas-card') || event.target.closest('.canvas-text-note') || event.target.closest('.canvas-shape-node') || event.target.closest('.canvas-floating-dock')) {
                         return false;
                     }
                 }
@@ -117,6 +170,43 @@ export class CanvasManager {
         const noteBtn = this.container.querySelector('#canvas-add-note-btn');
         if (noteBtn) {
             noteBtn.addEventListener('click', () => this.addTextNote());
+        }
+
+        this.container.addEventListener('dblclick', (event) => {
+            if (event.target && event.target.closest) {
+                if (event.target.closest('.canvas-card') || event.target.closest('.canvas-text-note') || event.target.closest('.canvas-shape-node') || event.target.closest('.canvas-floating-dock')) {
+                    return;
+                }
+            }
+            const rect = this.container.getBoundingClientRect();
+            const worldX = Math.round((event.clientX - rect.left - this.panX) / this.currentScale) - 160;
+            const worldY = Math.round((event.clientY - rect.top - this.panY) / this.currentScale) - 80;
+            this.addTextNote({ x: worldX, y: worldY }, { silent: true });
+        });
+
+        const shapeBtn = this.container.querySelector('#canvas-add-shape-btn');
+        const shapeMenu = this.container.querySelector('#canvas-shape-menu');
+        if (shapeBtn && shapeMenu) {
+            shapeBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const isHidden = shapeMenu.classList.toggle('hidden');
+                shapeBtn.setAttribute('aria-expanded', String(!isHidden));
+            });
+            shapeMenu.querySelectorAll('.canvas-shape-opt').forEach(opt => {
+                opt.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const shape = opt.dataset.shape || 'arrow';
+                    shapeMenu.classList.add('hidden');
+                    shapeBtn.setAttribute('aria-expanded', 'false');
+                    this.addShape(shape);
+                });
+            });
+            document.addEventListener('click', (e) => {
+                if (!shapeMenu.classList.contains('hidden') && !e.target.closest('.canvas-shape-picker')) {
+                    shapeMenu.classList.add('hidden');
+                    shapeBtn.setAttribute('aria-expanded', 'false');
+                }
+            });
         }
 
         const arrangeBtn = this.container.querySelector('#canvas-arrange-btn');
@@ -153,8 +243,8 @@ export class CanvasManager {
         }
     }
 
-    addTextNote() {
-        return this.addCard({
+    addTextNote(coords = {}, options = {}) {
+        const cardData = {
             type: 'text',
             title: 'Text',
             payload: {
@@ -165,11 +255,41 @@ export class CanvasManager {
                 datasetName: 'Text Note',
                 timestamp: Date.now()
             }
-        });
+        };
+        if (Number.isFinite(coords?.x)) cardData.x = coords.x;
+        if (Number.isFinite(coords?.y)) cardData.y = coords.y;
+        const card = this.addCard(cardData, options);
+        if (card) this.selectShape(card.id);
+        return card;
     }
 
     addNoteCard() {
         return this.addTextNote();
+    }
+
+    addShape(shape = 'arrow', coords = {}, options = { silent: true }) {
+        const isLinear = shape === 'arrow' || shape === 'line';
+        const cardData = {
+            type: 'shape',
+            title: shape.charAt(0).toUpperCase() + shape.slice(1),
+            width: isLinear ? 160 : 110,
+            height: isLinear ? 48 : 110,
+            payload: {
+                shape,
+                color: '#2563eb',
+                rotation: 0
+            },
+            source: {
+                origin: 'user',
+                datasetName: 'Shape',
+                timestamp: Date.now()
+            }
+        };
+        if (Number.isFinite(coords?.x)) cardData.x = coords.x;
+        if (Number.isFinite(coords?.y)) cardData.y = coords.y;
+        const card = this.addCard(cardData, options);
+        if (card) this.selectShape(card.id);
+        return card;
     }
 
     addCard(cardData = {}, options = {}) {
@@ -178,13 +298,14 @@ export class CanvasManager {
         const id = cardData.id || `card-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         const type = cardData.type || 'markdown';
         const isText = (type === 'text');
+        const isShape = (type === 'shape');
         const isViewLink = (type === 'view-link');
         const defaultTitle = isText
             ? 'Text'
-            : (isViewLink ? `${getViewLinkTargetLabel(cardData)} View` : (type === 'markdown' ? 'Note' : 'Insight Card'));
+            : (isShape ? 'Shape' : (isViewLink ? `${getViewLinkTargetLabel(cardData)} View` : (type === 'markdown' ? 'Note' : 'Insight Card')));
         const title = cardData.title || defaultTitle;
-        const defaultWidth = isText ? 320 : (isViewLink ? 420 : 440);
-        const defaultHeight = isText ? 160 : (isViewLink ? null : 320);
+        const defaultWidth = isText ? 320 : (isShape ? 120 : (isViewLink ? 420 : 440));
+        const defaultHeight = isText ? 160 : (isShape ? 120 : (isViewLink ? null : 320));
         const width = Number.isFinite(cardData.width) ? cardData.width : defaultWidth;
         const height = Number.isFinite(cardData.height) ? cardData.height : defaultHeight;
         const zIndex = Number.isFinite(cardData.zIndex) ? cardData.zIndex : ++this.nextZIndex;
@@ -233,7 +354,7 @@ export class CanvasManager {
             this.world.appendChild(cardEl);
         }
 
-        if (card.type !== 'text') {
+        if (card.type !== 'text' && card.type !== 'shape') {
             this.mountCardBody(card, cardEl.querySelector('.canvas-card-body'));
             this.initCardDrag(cardEl, card);
         }
@@ -249,6 +370,9 @@ export class CanvasManager {
     }
 
     removeCard(cardId) {
+        if (this.selectedShapeId === cardId) {
+            this.selectedShapeId = null;
+        }
         const card = this.cards.get(cardId);
         if (card) {
             if (card.el) {
@@ -262,6 +386,9 @@ export class CanvasManager {
     createCardDOM(card) {
         if (card.type === 'text') {
             return this.createTextNoteDOM(card);
+        }
+        if (card.type === 'shape') {
+            return this.createShapeDOM(card);
         }
 
         const cardEl = document.createElement('div');
@@ -533,6 +660,350 @@ export class CanvasManager {
         return noteEl;
     }
 
+    createShapeDOM(card) {
+        const shapeType = card.payload?.shape || 'arrow';
+        const isLinear = shapeType === 'arrow' || shapeType === 'line';
+        const shapeEl = document.createElement('div');
+        shapeEl.id = card.id;
+        shapeEl.className = isLinear ? 'canvas-shape-node shape-linear' : 'canvas-shape-node';
+        shapeEl.style.zIndex = card.zIndex;
+        shapeEl.style.width = `${card.width || (isLinear ? 160 : 120)}px`;
+        shapeEl.style.height = `${card.height || (isLinear ? 48 : 120)}px`;
+        this.applyCardTransform(shapeEl, card);
+
+        shapeEl.addEventListener('pointerdown', () => {
+            card.zIndex = ++this.nextZIndex;
+            shapeEl.style.zIndex = card.zIndex;
+            this.selectShape(card.id);
+        });
+
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+
+        const toolbar = document.createElement('div');
+        toolbar.className = 'canvas-shape-toolbar';
+        toolbar.addEventListener('pointerdown', (e) => e.stopPropagation());
+        toolbar.addEventListener('mousedown', (e) => e.stopPropagation());
+
+        const updateHandleCursors = (rotDeg) => {
+            if (isLinear) return;
+            const baseAngles = { l: 0, r: 0, tl: 45, br: 45, t: 90, b: 90, tr: 135, bl: 135 };
+            const cursors = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'];
+            shapeEl.querySelectorAll('.resize-handle[data-dir]').forEach((el) => {
+                const dir = el.dataset?.dir || el.getAttribute?.('data-dir');
+                const base = baseAngles[dir];
+                if (base === undefined) return;
+                const angle = (((base + rotDeg) % 180) + 180) % 180;
+                const idx = Math.floor(((angle + 22.5) % 180) / 45);
+                el.style.cursor = cursors[idx];
+            });
+        };
+
+        const renderShapeSvg = () => {
+            const color = card.payload?.color || '#2563eb';
+            const rot = Number(card.payload?.rotation) || 0;
+            this.applyCardTransform(shapeEl, card);
+            toolbar.style.transform = `translateX(-50%) rotate(${-rot}deg)`;
+            updateHandleCursors(rot);
+            svg.innerHTML = '';
+
+            if (shapeType === 'arrow') {
+                const w = Math.max(32, card.width || 160);
+                const h = Math.max(20, card.height || 48);
+                const cy = h / 2;
+                svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+
+                const line = document.createElementNS(svgNS, 'line');
+                line.setAttribute('x1', '4');
+                line.setAttribute('y1', String(cy));
+                line.setAttribute('x2', String(w - 15));
+                line.setAttribute('y2', String(cy));
+                line.setAttribute('stroke', color);
+                line.setAttribute('stroke-width', '4');
+                line.setAttribute('stroke-linecap', 'round');
+                svg.appendChild(line);
+
+                const head = document.createElementNS(svgNS, 'polygon');
+                head.setAttribute('points', `${w - 17},${cy - 8} ${w - 2},${cy} ${w - 17},${cy + 8}`);
+                head.setAttribute('fill', color);
+                svg.appendChild(head);
+            } else if (shapeType === 'line') {
+                const w = Math.max(32, card.width || 160);
+                const h = Math.max(20, card.height || 48);
+                const cy = h / 2;
+                svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+
+                const line = document.createElementNS(svgNS, 'line');
+                line.setAttribute('x1', '4');
+                line.setAttribute('y1', String(cy));
+                line.setAttribute('x2', String(w - 4));
+                line.setAttribute('y2', String(cy));
+                line.setAttribute('stroke', color);
+                line.setAttribute('stroke-width', '4');
+                line.setAttribute('stroke-linecap', 'round');
+                svg.appendChild(line);
+            } else if (shapeType === 'rect') {
+                const w = Math.max(24, card.width || 110);
+                const h = Math.max(24, card.height || 110);
+                svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+
+                const rect = document.createElementNS(svgNS, 'rect');
+                rect.setAttribute('x', '3');
+                rect.setAttribute('y', '3');
+                rect.setAttribute('width', String(Math.max(1, w - 6)));
+                rect.setAttribute('height', String(Math.max(1, h - 6)));
+                rect.setAttribute('rx', String(Math.min(8, Math.min(w, h) * 0.15)));
+                rect.setAttribute('fill', `${color}22`);
+                rect.setAttribute('stroke', color);
+                rect.setAttribute('stroke-width', '3');
+                svg.appendChild(rect);
+            } else if (shapeType === 'circle') {
+                const w = Math.max(24, card.width || 110);
+                const h = Math.max(24, card.height || 110);
+                svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+
+                const circle = document.createElementNS(svgNS, 'ellipse');
+                circle.setAttribute('cx', String(w / 2));
+                circle.setAttribute('cy', String(h / 2));
+                circle.setAttribute('rx', String(Math.max(1, w / 2 - 3)));
+                circle.setAttribute('ry', String(Math.max(1, h / 2 - 3)));
+                circle.setAttribute('fill', `${color}22`);
+                circle.setAttribute('stroke', color);
+                circle.setAttribute('stroke-width', '3');
+                svg.appendChild(circle);
+            } else if (shapeType === 'triangle') {
+                const w = Math.max(24, card.width || 110);
+                const h = Math.max(24, card.height || 110);
+                svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+
+                const poly = document.createElementNS(svgNS, 'polygon');
+                poly.setAttribute('points', `${w / 2},4 ${w - 4},${h - 4} 4,${h - 4}`);
+                poly.setAttribute('fill', `${color}22`);
+                poly.setAttribute('stroke', color);
+                poly.setAttribute('stroke-width', '3');
+                poly.setAttribute('stroke-linejoin', 'round');
+                svg.appendChild(poly);
+            }
+        };
+
+        card._renderShape = renderShapeSvg;
+        shapeEl.appendChild(svg);
+
+        // Floating toolbar: color, rotate 45deg, delete
+        const colorInput = document.createElement('input');
+        colorInput.type = 'color';
+        colorInput.className = 'canvas-shape-color';
+        colorInput.title = 'Shape color';
+        colorInput.value = card.payload?.color || '#2563eb';
+        colorInput.addEventListener('input', (e) => {
+            card.payload.color = e.target.value;
+            renderShapeSvg();
+        });
+        toolbar.appendChild(colorInput);
+
+        const rotateBtn = document.createElement('button');
+        rotateBtn.type = 'button';
+        rotateBtn.title = 'Rotate 45°';
+        rotateBtn.innerHTML = '<i class="fa-solid fa-rotate-right"></i>';
+        rotateBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            card.payload.rotation = ((Number(card.payload?.rotation) || 0) + 45) % 360;
+            renderShapeSvg();
+        });
+        toolbar.appendChild(rotateBtn);
+
+        const deleteBtn = document.createElement('button');
+        deleteBtn.type = 'button';
+        deleteBtn.title = 'Delete shape';
+        deleteBtn.innerHTML = '<i class="fa-solid fa-xmark"></i>';
+        deleteBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.removeCard(card.id);
+        });
+        toolbar.appendChild(deleteBtn);
+
+        shapeEl.appendChild(toolbar);
+
+        this.initCardDrag(shapeEl, card);
+        if (isLinear) {
+            this.initLinearEndpoints(shapeEl, card);
+        } else {
+            this.initCardResize(shapeEl, card);
+            this.initShapeRotate(shapeEl, card);
+        }
+        renderShapeSvg();
+
+        return shapeEl;
+    }
+
+    initShapeRotate(shapeEl, card) {
+        const rotateHandle = document.createElement('div');
+        rotateHandle.className = 'shape-rotate-handle';
+        rotateHandle.title = 'Drag to rotate (Shift snaps 15°)';
+        shapeEl.appendChild(rotateHandle);
+
+        let isRotating = false;
+        let centerX = 0;
+        let centerY = 0;
+
+        const onPointerMove = (e) => {
+            if (!isRotating) return;
+            if (e.stopPropagation) e.stopPropagation();
+            const pt = this.clientToWorld(e.clientX ?? 0, e.clientY ?? 0);
+            let deg = (Math.atan2(pt.y - centerY, pt.x - centerX) * 180) / Math.PI + 90;
+            if (e.shiftKey) {
+                deg = Math.round(deg / 15) * 15;
+            }
+            card.payload.rotation = ((Math.round(deg * 10) / 10) % 360 + 360) % 360;
+            card._renderShape?.();
+        };
+
+        const onPointerUp = (e) => {
+            if (!isRotating) return;
+            isRotating = false;
+            if (e?.stopPropagation) e.stopPropagation();
+            if (rotateHandle.releasePointerCapture && e?.pointerId !== undefined) {
+                try { rotateHandle.releasePointerCapture(e.pointerId); } catch (_) { }
+            }
+            shapeEl.classList.remove('is-resizing');
+            rotateHandle.removeEventListener('pointermove', onPointerMove);
+            rotateHandle.removeEventListener('pointerup', onPointerUp);
+            rotateHandle.removeEventListener('pointercancel', onPointerUp);
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('pointermove', onPointerMove);
+                window.removeEventListener('pointerup', onPointerUp);
+            }
+        };
+
+        rotateHandle.addEventListener('mousedown', (e) => e.stopPropagation());
+        rotateHandle.addEventListener('pointerdown', (e) => {
+            if (e.button !== undefined && e.button !== 0) return;
+            if (e.stopPropagation) e.stopPropagation();
+            if (e.preventDefault) e.preventDefault();
+
+            isRotating = true;
+            this.selectShape(card.id);
+            if (rotateHandle.setPointerCapture && e.pointerId !== undefined) {
+                try { rotateHandle.setPointerCapture(e.pointerId); } catch (_) { }
+            }
+            const w = card.width || shapeEl.offsetWidth || 110;
+            const h = card.height || shapeEl.offsetHeight || 110;
+            centerX = card.x + w / 2;
+            centerY = card.y + h / 2;
+
+            card.zIndex = ++this.nextZIndex;
+            shapeEl.style.zIndex = card.zIndex;
+            shapeEl.classList.add('is-resizing');
+
+            rotateHandle.addEventListener('pointermove', onPointerMove);
+            rotateHandle.addEventListener('pointerup', onPointerUp);
+            rotateHandle.addEventListener('pointercancel', onPointerUp);
+            if (typeof window !== 'undefined') {
+                window.addEventListener('pointermove', onPointerMove);
+                window.addEventListener('pointerup', onPointerUp);
+            }
+        });
+    }
+
+    initLinearEndpoints(shapeEl, card) {
+        const endpoints = ['start', 'end'];
+        endpoints.forEach((which) => {
+            const handleEl = document.createElement('div');
+            handleEl.className = `shape-endpoint-handle shape-endpoint-${which}`;
+            handleEl.title = 'Drag endpoint (Shift snaps 15°)';
+            shapeEl.appendChild(handleEl);
+
+            let isDragging = false;
+            let anchorX = 0;
+            let anchorY = 0;
+
+            const onPointerMove = (e) => {
+                if (!isDragging) return;
+                if (e.stopPropagation) e.stopPropagation();
+
+                const pt = this.clientToWorld(e.clientX ?? 0, e.clientY ?? 0);
+                // Vector always points from start -> end
+                let vx = which === 'end' ? (pt.x - anchorX) : (anchorX - pt.x);
+                let vy = which === 'end' ? (pt.y - anchorY) : (anchorY - pt.y);
+                let len = Math.max(32, Math.min(2400, Math.hypot(vx, vy)));
+                let angleRad = Math.atan2(vy, vx);
+                if (e.shiftKey) {
+                    const snappedDeg = Math.round(((angleRad * 180) / Math.PI) / 15) * 15;
+                    angleRad = (snappedDeg * Math.PI) / 180;
+                }
+
+                const cos = Math.cos(angleRad);
+                const sin = Math.sin(angleRad);
+                const movedX = which === 'end' ? anchorX + len * cos : anchorX - len * cos;
+                const movedY = which === 'end' ? anchorY + len * sin : anchorY - len * sin;
+                const cx = (anchorX + movedX) / 2;
+                const cy = (anchorY + movedY) / 2;
+                const h = card.height || 48;
+
+                card.width = Math.round(len);
+                card.x = Math.round(cx - card.width / 2);
+                card.y = Math.round(cy - h / 2);
+                card.payload.rotation = (((Math.round(((angleRad * 180) / Math.PI) * 10) / 10) % 360) + 360) % 360;
+
+                shapeEl.style.width = `${card.width}px`;
+                card._renderShape?.();
+            };
+
+            const onPointerUp = (e) => {
+                if (!isDragging) return;
+                isDragging = false;
+                if (e?.stopPropagation) e.stopPropagation();
+                if (handleEl.releasePointerCapture && e?.pointerId !== undefined) {
+                    try { handleEl.releasePointerCapture(e.pointerId); } catch (_) { }
+                }
+                shapeEl.classList.remove('is-resizing');
+                handleEl.removeEventListener('pointermove', onPointerMove);
+                handleEl.removeEventListener('pointerup', onPointerUp);
+                handleEl.removeEventListener('pointercancel', onPointerUp);
+                if (typeof window !== 'undefined') {
+                    window.removeEventListener('pointermove', onPointerMove);
+                    window.removeEventListener('pointerup', onPointerUp);
+                }
+            };
+
+            handleEl.addEventListener('mousedown', (e) => e.stopPropagation());
+            handleEl.addEventListener('pointerdown', (e) => {
+                if (e.button !== undefined && e.button !== 0) return;
+                if (e.stopPropagation) e.stopPropagation();
+                if (e.preventDefault) e.preventDefault();
+
+                isDragging = true;
+                this.selectShape(card.id);
+                if (handleEl.setPointerCapture && e.pointerId !== undefined) {
+                    try { handleEl.setPointerCapture(e.pointerId); } catch (_) { }
+                }
+
+                const w = card.width || shapeEl.offsetWidth || 160;
+                const h = card.height || shapeEl.offsetHeight || 48;
+                const rotRad = ((Number(card.payload?.rotation) || 0) * Math.PI) / 180;
+                const cx = card.x + w / 2;
+                const cy = card.y + h / 2;
+                const halfDx = (w / 2) * Math.cos(rotRad);
+                const halfDy = (w / 2) * Math.sin(rotRad);
+                // Anchor the opposite endpoint in world space
+                anchorX = which === 'end' ? cx - halfDx : cx + halfDx;
+                anchorY = which === 'end' ? cy - halfDy : cy + halfDy;
+
+                card.zIndex = ++this.nextZIndex;
+                shapeEl.style.zIndex = card.zIndex;
+                shapeEl.classList.add('is-resizing');
+
+                handleEl.addEventListener('pointermove', onPointerMove);
+                handleEl.addEventListener('pointerup', onPointerUp);
+                handleEl.addEventListener('pointercancel', onPointerUp);
+                if (typeof window !== 'undefined') {
+                    window.addEventListener('pointermove', onPointerMove);
+                    window.addEventListener('pointerup', onPointerUp);
+                }
+            });
+        });
+    }
+
     mountCardBody(card, cardBody) {
         if (!cardBody) return;
         cardBody.innerHTML = '';
@@ -783,7 +1254,7 @@ export class CanvasManager {
         const onPointerDown = (e) => {
             if (e.button !== undefined && e.button !== 0) return;
             if (e.target && e.target.closest) {
-                if (e.target.closest('button') || e.target.closest('input') || e.target.closest('textarea') || e.target.closest('[contenteditable="true"]') || e.target.closest('.resize-handle')) {
+                if (e.target.closest('button') || e.target.closest('input') || e.target.closest('textarea') || e.target.closest('[contenteditable="true"]') || e.target.closest('.resize-handle') || e.target.closest('.shape-rotate-handle') || e.target.closest('.shape-endpoint-handle')) {
                     return;
                 }
             }
@@ -817,7 +1288,7 @@ export class CanvasManager {
             }
             card.x = Math.round(startCardX + deltaX);
             card.y = Math.round(startCardY + deltaY);
-            cardEl.style.transform = `translate3d(${card.x}px, ${card.y}px, 0)`;
+            this.applyCardTransform(cardEl, card);
         };
 
         const onPointerUp = (e) => {
@@ -836,8 +1307,8 @@ export class CanvasManager {
         handle.addEventListener('pointerup', onPointerUp);
         handle.addEventListener('pointercancel', onPointerUp);
 
-        // Fallback for mock/test environments
-        if (typeof window !== 'undefined' && window.d3) {
+        // Fallback for mock/test environments without PointerEvent (avoids fighting pointer drag/resize in browsers)
+        if (typeof window !== 'undefined' && window.d3 && typeof window.PointerEvent === 'undefined') {
             const d3 = window.d3;
             const drag = d3.drag()
                 .on('start', () => {
@@ -849,7 +1320,7 @@ export class CanvasManager {
                     const scale = this.currentScale || 1.0;
                     card.x += event.dx / scale;
                     card.y += event.dy / scale;
-                    cardEl.style.transform = `translate3d(${card.x}px, ${card.y}px, 0)`;
+                    this.applyCardTransform(cardEl, card);
                 })
                 .on('end', () => {
                     cardEl.classList.remove('is-dragging');
@@ -875,6 +1346,8 @@ export class CanvasManager {
         handles.forEach(({ dir, className, cursor }) => {
             const handleEl = document.createElement('div');
             handleEl.className = `resize-handle ${className}`;
+            if (handleEl.dataset) handleEl.dataset.dir = dir;
+            else if (handleEl.setAttribute) handleEl.setAttribute('data-dir', dir);
             handleEl.style.cursor = cursor;
             cardEl.appendChild(handleEl);
 
@@ -885,6 +1358,10 @@ export class CanvasManager {
             let startY = 0;
             let startW = 0;
             let startH = 0;
+            let startCx = 0;
+            let startCy = 0;
+            let rotCos = 1;
+            let rotSin = 0;
 
             const onPointerMove = (e) => {
                 if (!isResizing) return;
@@ -893,38 +1370,75 @@ export class CanvasManager {
                 const scale = this.currentScale || 1.0;
                 const clientX = e.clientX !== undefined ? e.clientX : 0;
                 const clientY = e.clientY !== undefined ? e.clientY : 0;
-                const deltaX = (clientX - startClientX) / scale;
-                const deltaY = (clientY - startClientY) / scale;
+                const worldDx = (clientX - startClientX) / scale;
+                const worldDy = (clientY - startClientY) / scale;
 
                 const isText = (card.type === 'text');
-                const minW = isText ? 200 : 320;
-                const maxW = 1200;
-                const minH = isText ? 60 : 200;
-                const maxH = isText ? 1200 : 900;
+                const isShape = (card.type === 'shape');
+                const minW = isShape ? 24 : (isText ? 200 : 320);
+                const maxW = isShape ? 2400 : 1200;
+                const minH = isShape ? 24 : (isText ? 60 : 200);
+                const maxH = isShape ? 2400 : (isText ? 1200 : 900);
+
+                // Project world drag delta into the element's local rotated frame
+                const deltaX = isShape ? (worldDx * rotCos + worldDy * rotSin) : worldDx;
+                const deltaY = isShape ? (-worldDx * rotSin + worldDy * rotCos) : worldDy;
+
+                let newW = startW;
+                let newH = startH;
 
                 if (dir.includes('r')) {
-                    const rawW = startW + deltaX;
-                    card.width = Math.round(Math.max(minW, Math.min(maxW, rawW)));
-                    card.x = startX;
+                    newW = Math.max(minW, Math.min(maxW, startW + deltaX));
                 } else if (dir.includes('l')) {
-                    const rawW = startW - deltaX;
-                    card.width = Math.round(Math.max(minW, Math.min(maxW, rawW)));
-                    card.x = Math.round(startX + (startW - card.width));
+                    newW = Math.max(minW, Math.min(maxW, startW - deltaX));
                 }
 
                 if (dir.includes('b')) {
-                    const rawH = startH + deltaY;
-                    card.height = Math.round(Math.max(minH, Math.min(maxH, rawH)));
-                    card.y = startY;
+                    newH = Math.max(minH, Math.min(maxH, startH + deltaY));
                 } else if (dir.includes('t')) {
-                    const rawH = startH - deltaY;
-                    card.height = Math.round(Math.max(minH, Math.min(maxH, rawH)));
-                    card.y = Math.round(startY + (startH - card.height));
+                    newH = Math.max(minH, Math.min(maxH, startH - deltaY));
+                }
+
+                // Shift + corner drag preserves aspect ratio for shapes
+                const isCorner = dir.length === 2;
+                if (isShape && isCorner && e.shiftKey && startW > 0 && startH > 0) {
+                    const aspect = startW / startH;
+                    if (Math.abs(newW - startW) / startW >= Math.abs(newH - startH) / startH) {
+                        newH = Math.max(minH, Math.min(maxH, newW / aspect));
+                        newW = Math.max(minW, Math.min(maxW, newH * aspect));
+                    } else {
+                        newW = Math.max(minW, Math.min(maxW, newH * aspect));
+                        newH = Math.max(minH, Math.min(maxH, newW / aspect));
+                    }
+                }
+
+                card.width = Math.round(newW);
+                card.height = Math.round(newH);
+
+                if (isShape && rotSin !== 0) {
+                    // Keep the opposite edge/corner pinned in world space while rotated
+                    const shiftLocalX = dir.includes('r') ? (card.width - startW) / 2 : (dir.includes('l') ? -(card.width - startW) / 2 : 0);
+                    const shiftLocalY = dir.includes('b') ? (card.height - startH) / 2 : (dir.includes('t') ? -(card.height - startH) / 2 : 0);
+                    const newCx = startCx + shiftLocalX * rotCos - shiftLocalY * rotSin;
+                    const newCy = startCy + shiftLocalX * rotSin + shiftLocalY * rotCos;
+                    card.x = Math.round(newCx - card.width / 2);
+                    card.y = Math.round(newCy - card.height / 2);
+                } else {
+                    if (dir.includes('r')) {
+                        card.x = startX;
+                    } else if (dir.includes('l')) {
+                        card.x = Math.round(startX + (startW - card.width));
+                    }
+                    if (dir.includes('b')) {
+                        card.y = startY;
+                    } else if (dir.includes('t')) {
+                        card.y = Math.round(startY + (startH - card.height));
+                    }
                 }
 
                 cardEl.style.width = `${card.width}px`;
                 cardEl.style.height = `${card.height}px`;
-                cardEl.style.transform = `translate3d(${card.x}px, ${card.y}px, 0)`;
+                this.applyCardTransform(cardEl, card);
 
                 this.onCardResized(card, cardEl);
             };
@@ -953,12 +1467,14 @@ export class CanvasManager {
                 this.onCardResized(card, cardEl);
             };
 
+            handleEl.addEventListener('mousedown', (e) => e.stopPropagation());
             handleEl.addEventListener('pointerdown', (e) => {
                 if (e.button !== undefined && e.button !== 0) return;
                 if (e.stopPropagation) e.stopPropagation();
                 if (e.preventDefault) e.preventDefault();
 
                 isResizing = true;
+                if (card.type === 'shape') this.selectShape(card.id);
                 if (handleEl.setPointerCapture && e.pointerId !== undefined) {
                     try {
                         handleEl.setPointerCapture(e.pointerId);
@@ -969,8 +1485,15 @@ export class CanvasManager {
                 startClientY = e.clientY !== undefined ? e.clientY : 0;
                 startX = card.x;
                 startY = card.y;
-                startW = card.width || (cardEl.offsetWidth || (card.type === 'text' ? 320 : 440));
-                startH = card.height || (cardEl.offsetHeight || (card.type === 'text' ? 160 : 320));
+                const fallbackW = card.type === 'shape' ? 110 : (card.type === 'text' ? 320 : 440);
+                const fallbackH = card.type === 'shape' ? 110 : (card.type === 'text' ? 160 : 320);
+                startW = card.width || (cardEl.offsetWidth || fallbackW);
+                startH = card.height || (cardEl.offsetHeight || fallbackH);
+                startCx = startX + startW / 2;
+                startCy = startY + startH / 2;
+                const rotRad = card.type === 'shape' ? ((Number(card.payload?.rotation) || 0) * Math.PI) / 180 : 0;
+                rotCos = Math.cos(rotRad);
+                rotSin = Math.sin(rotRad);
 
                 card.width = startW;
                 card.height = startH;
@@ -993,7 +1516,9 @@ export class CanvasManager {
 
     onCardResized(card, cardEl) {
         if (!card || !cardEl) return;
-        if (card.type === 'vega') {
+        if (card.type === 'shape' && typeof card._renderShape === 'function') {
+            card._renderShape();
+        } else if (card.type === 'vega') {
             const vegaContainer = cardEl.querySelector('.canvas-card-body .vega-embed');
             if (vegaContainer && typeof window !== 'undefined') {
                 window.dispatchEvent(new Event('resize'));
@@ -1107,7 +1632,7 @@ export class CanvasManager {
 
             if (card.el) {
                 card.el.style.transition = 'transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1)';
-                card.el.style.transform = `translate3d(${card.x}px, ${card.y}px, 0)`;
+                this.applyCardTransform(card.el, card);
                 setTimeout(() => {
                     if (card.el) card.el.style.transition = '';
                 }, 360);

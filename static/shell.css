@@ -811,8 +811,8 @@ button.utility-btn:active,
 }
 
 #view-controls #plots-split-hub .split-hub-main {
-    background: transparent;
-    box-shadow: none;
+    background: transparent !important;
+    box-shadow: none !important;
     border-top-right-radius: 0;
     border-bottom-right-radius: 0;
     padding-right: 0.25rem;
@@ -822,9 +822,9 @@ button.utility-btn:active,
    no Data/Workspace bordered trigger styling. Only when a chart view is
    active does the whole joined pill lift to white + primary. */
 #view-controls #plots-split-hub .split-hub-toggle {
-    background: transparent;
+    background: transparent !important;
     border: none;
-    box-shadow: none;
+    box-shadow: none !important;
     border-radius: 0 var(--r-full) var(--r-full) 0;
     padding: 0 0.6rem 0 0.25rem;
     height: 2.0rem;
@@ -863,12 +863,12 @@ button.utility-btn:active,
     box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 
-#plots-split-hub.active-group .split-hub-main,
-#plots-split-hub.active-group .split-hub-toggle {
-    background: transparent;
+#view-controls #plots-split-hub.active-group .split-hub-main,
+#view-controls #plots-split-hub.active-group .split-hub-toggle {
+    background: transparent !important;
     color: var(--c-primary);
     font-weight: var(--fw-semi);
-    box-shadow: none;
+    box-shadow: none !important;
 }
 
 #plots-split-hub.active-group .split-hub-main i,
@@ -889,7 +889,8 @@ button.utility-btn:active,
 #view-controls #plots-split-hub:hover:not(.active-group) .split-hub-main,
 #view-controls #plots-split-hub:hover:not(.active-group) .split-hub-toggle {
     color: var(--c-ink);
-    background: transparent;
+    background: transparent !important;
+    box-shadow: none !important;
 }
 
 #view-controls #plots-split-hub:hover:not(.active-group) .split-hub-main i,
