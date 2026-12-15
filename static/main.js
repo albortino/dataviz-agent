@@ -332,10 +332,15 @@ document.addEventListener('DOMContentLoaded', () => {
         getCanvasManager: () => canvasMgr,
         getAgentConfig: () => {
             const llm = getLlmConfig(settingsMgr.serverSettings || {});
+            const hasServerKey = !llm.directBrowser && Boolean(
+                settingsMgr.serverSettings?.has_server_key || agentMgr.usesServerKey || agentMgr.agentAvailable
+            );
+            const hasKey = typeof agentMgr.hasAvailableLlm === 'function'
+                ? agentMgr.hasAvailableLlm()
+                : Boolean(llm.apiKey || llm.baseUrl.includes('localhost') || llm.baseUrl.includes('127.0.0.1') || hasServerKey);
             return {
-                hasKey: typeof agentMgr.hasBrowserApiKey === 'function'
-                    ? agentMgr.hasBrowserApiKey()
-                    : Boolean(llm.apiKey || llm.baseUrl.includes('localhost') || llm.baseUrl.includes('127.0.0.1')),
+                hasKey,
+                directBrowser: llm.directBrowser,
                 apiKey: llm.apiKey,
                 baseUrl: llm.baseUrl,
                 model: llm.model,
@@ -349,7 +354,10 @@ document.addEventListener('DOMContentLoaded', () => {
         onOpenViewLink: openViewLinkCard
     });
     agentMgr.onStartAutoExplore = (focusPrompt = '') => {
-        if (typeof agentMgr.hasBrowserApiKey === 'function' && !agentMgr.hasBrowserApiKey()) {
+        const hasLlm = typeof agentMgr.hasAvailableLlm === 'function'
+            ? agentMgr.hasAvailableLlm()
+            : Boolean(agentMgr.hasBrowserApiKey?.() || settingsMgr.serverSettings?.has_server_key);
+        if (!hasLlm) {
             showToast('Configure an API key in Settings to use Draft Story', {
                 label: 'Configure key',
                 onClick: () => inspectorDrawer?.open('model')

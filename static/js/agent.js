@@ -363,6 +363,14 @@ export class AgentManager {
         return Boolean(apiKey || isLocal);
     }
 
+    /** Return true when either a browser key, local endpoint, or server-configured key is available. */
+    hasAvailableLlm() {
+        if (this.hasBrowserApiKey()) return true;
+        const cfg = getLlmConfig(this.serverSettings || {});
+        if (cfg.directBrowser) return false;
+        return Boolean(this.usesServerKey || this.agentAvailable || this.serverSettings?.has_server_key);
+    }
+
     setChatBusy(isBusy) {
         if (this.chatInput) this.chatInput.disabled = isBusy;
         if (this.sendBtn) this.sendBtn.disabled = isBusy;

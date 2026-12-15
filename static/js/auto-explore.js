@@ -249,6 +249,7 @@ export class AutoExploreController {
                 baseUrl: cfg.baseUrl,
                 model: cfg.model,
                 apiVersion: cfg.apiVersion,
+                directBrowser: cfg.directBrowser !== false,
                 activeSkills,
                 duckdbEngine: this.getDuckDBEngine?.(),
                 abortSignal: this.abortController.signal,

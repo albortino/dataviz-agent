@@ -78,6 +78,17 @@ class ExecuteCodeRequest(BaseModel):
     code: str
     data: Optional[List[Any]] = None
 
+class LlmStepRequest(BaseModel):
+    messages: List[dict]
+    tools: Optional[List[dict]] = None
+    tool_choice: Optional[Any] = None
+    temperature: Optional[float] = 0.1
+    max_tokens: Optional[int] = 4096
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+    api_version: Optional[str] = None
+
 def _build_provider_request(
     api_key: str,
     base_url: str,
@@ -524,6 +535,154 @@ def complete(request: CompleteRequest):
         raise HTTPException(502, "Provider returned an empty completion.")
 
     return {"answer": str(answer)}
+
+
+def _openai_messages_to_anthropic(messages: List[dict]) -> tuple[str, List[dict]]:
+    """Convert OpenAI-style chat/tool messages into Anthropic (system, messages)."""
+    system_parts = []
+    out: List[dict] = []
+    for msg in messages:
+        role = msg.get("role")
+        if role == "system":
+            if msg.get("content"):
+                system_parts.append(str(msg["content"]))
+        elif role == "assistant":
+            blocks = []
+            if msg.get("content"):
+                blocks.append({"type": "text", "text": str(msg["content"])})
+            for tc in msg.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                raw_args = fn.get("arguments", "{}")
+                try:
+                    parsed = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+                except Exception:
+                    parsed = {}
+                blocks.append({
+                    "type": "tool_use",
+                    "id": tc.get("id") or "toolu_1",
+                    "name": fn.get("name") or "",
+                    "input": parsed if isinstance(parsed, dict) else {},
+                })
+            if blocks:
+                out.append({"role": "assistant", "content": blocks})
+        elif role == "tool":
+            block = {
+                "type": "tool_result",
+                "tool_use_id": msg.get("tool_call_id") or "",
+                "content": str(msg.get("content") or ""),
+            }
+            if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
+                out[-1]["content"].append(block)
+            else:
+                out.append({"role": "user", "content": [block]})
+        else:
+            out.append({"role": "user", "content": str(msg.get("content") or "")})
+    return "\n\n".join(system_parts), out
+
+
+@app.post("/llm/step")
+def llm_step(request: LlmStepRequest):
+    """Single-turn LLM tool-calling proxy for browser-executed ReAct workflows (e.g. Draft Story)."""
+    if not request.messages:
+        raise HTTPException(400, "No messages provided")
+
+    api_key = (request.api_key or "").strip() or DEFAULT_API_KEY
+    base_url = (request.base_url or "").strip() or DEFAULT_BASE_URL
+    model_name = (request.model or "").strip() or DEFAULT_MODEL_NAME
+    api_version = (request.api_version or "").strip() or DEFAULT_API_VERSION
+
+    if not api_key and "localhost" not in base_url and "127.0.0.1" not in base_url:
+        raise HTTPException(
+            status_code=401,
+            detail="No API Key provided. Please configure your API key in Settings or server environment variables."
+        )
+
+    provider, target_url, headers, payload = _build_provider_request(
+        api_key=api_key,
+        base_url=base_url,
+        model_name=model_name,
+        api_version=api_version,
+        messages=request.messages,
+        max_tokens=request.max_tokens,
+        temperature=request.temperature,
+    )
+
+    if provider == "anthropic":
+        sys_text, anth_msgs = _openai_messages_to_anthropic(request.messages)
+        payload["messages"] = anth_msgs
+        if sys_text:
+            payload["system"] = sys_text
+        if request.tools:
+            payload["tools"] = [
+                {
+                    "name": (t.get("function") or {}).get("name", ""),
+                    "description": (t.get("function") or {}).get("description", ""),
+                    "input_schema": (t.get("function") or {}).get("parameters", {"type": "object", "properties": {}}),
+                }
+                for t in request.tools
+            ]
+        if request.tool_choice == "auto":
+            payload["tool_choice"] = {"type": "auto"}
+        elif isinstance(request.tool_choice, dict) and request.tool_choice.get("type") == "function":
+            payload["tool_choice"] = {"type": "tool", "name": (request.tool_choice.get("function") or {}).get("name", "")}
+    else:
+        if request.tools:
+            payload["tools"] = request.tools
+        if request.tool_choice is not None:
+            payload["tool_choice"] = request.tool_choice
+
+    try:
+        resp = requests.post(target_url, headers=headers, json=payload, timeout=90.0)
+    except requests.exceptions.Timeout:
+        raise HTTPException(504, "LLM request timed out after 90s.")
+    except requests.exceptions.RequestException as e:
+        raise HTTPException(502, f"Upstream provider request failed: {str(e)}")
+
+    if resp.status_code in (401, 403):
+        try:
+            err_json = resp.json()
+            err_detail = err_json.get("error", {}).get("message") or err_json.get("detail") or resp.reason
+        except Exception:
+            err_detail = resp.text[:200] or f"Authentication failed ({resp.status_code})"
+        raise HTTPException(status_code=resp.status_code, detail=err_detail)
+
+    if not (200 <= resp.status_code < 300):
+        err_text = resp.text[:200] if resp.text else f"Status code {resp.status_code}"
+        raise HTTPException(502, f"Provider error ({resp.status_code}): {err_text}")
+
+    try:
+        data = resp.json()
+    except Exception:
+        raise HTTPException(502, "Provider returned invalid JSON.")
+
+    if provider == "anthropic":
+        blocks = data.get("content") if isinstance(data, dict) else []
+        text_parts = []
+        tool_calls = []
+        for idx, block in enumerate(blocks or []):
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text":
+                text_parts.append(block.get("text", ""))
+            elif block.get("type") == "tool_use":
+                tool_calls.append({
+                    "id": block.get("id") or f"toolu_{idx}",
+                    "type": "function",
+                    "function": {
+                        "name": block.get("name", ""),
+                        "arguments": json.dumps(block.get("input") or {}),
+                    },
+                })
+        message = {"role": "assistant", "content": "\n".join(text_parts) or None}
+        if tool_calls:
+            message["tool_calls"] = tool_calls
+        return {"message": message}
+
+    choices = data.get("choices") if isinstance(data, dict) else None
+    message = choices[0].get("message") if (isinstance(choices, list) and choices) else None
+    if not message:
+        raise HTTPException(502, "Provider returned an empty or invalid response.")
+    return {"message": message}
 
 @app.post("/execute_code")
 def execute_code_endpoint(request: ExecuteCodeRequest):

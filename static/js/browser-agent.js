@@ -738,6 +738,7 @@ export async function runBrowserDirectAgent({
     baseUrl,
     model,
     apiVersion,
+    directBrowser = true,
     activeSkills = ['dataviz', 'data-audit'],
     duckdbEngine,
     onProgress,
@@ -754,7 +755,8 @@ export async function runBrowserDirectAgent({
     }
 
     const url = (baseUrl || '').trim();
-    const cfg = buildProviderRequestConfig({ apiKey, baseUrl: url, model, apiVersion });
+    const useServerProxy = (directBrowser === false);
+    const cfg = useServerProxy ? null : buildProviderRequestConfig({ apiKey, baseUrl: url, model, apiVersion });
     const isAutoExplore = activeSkills.includes('auto-explore');
 
     // Retrieve dataset schema and profile
@@ -822,53 +824,86 @@ ${isAutoExplore ? '- AUTO-EXPLORE MODE: Run targeted SQL/statistical checks to u
         const isLastStep = (step === maxSteps - 1);
         const forcePublish = isLastStep && isAutoExplore && !storyPayload;
 
-        let requestBody;
-        if (cfg.provider === 'anthropic') {
-            const anthropicPayload = toAnthropicMessages(messages);
-            requestBody = {
-                model: cfg.model,
-                max_tokens: 4096,
-                temperature: 0.1,
-                ...(anthropicPayload.system ? { system: anthropicPayload.system } : {}),
-                messages: anthropicPayload.messages
-            };
-            if (forcePublish) {
-                requestBody.tools = toAnthropicTools([PUBLISH_CANVAS_STORY_TOOL]);
-                requestBody.tool_choice = toAnthropicToolChoice({ type: 'function', function: { name: 'publish_canvas_story' } });
-            } else if (!isLastStep) {
-                requestBody.tools = toAnthropicTools(tools);
-                requestBody.tool_choice = toAnthropicToolChoice('auto');
-            }
-        } else {
-            requestBody = {
-                ...(cfg.provider === 'azure' ? {} : { model: cfg.model }),
+        let msg;
+        if (useServerProxy) {
+            const proxyBody = {
                 messages,
-                temperature: 0.1
+                temperature: 0.1,
+                max_tokens: 4096,
+                api_key: apiKey || undefined,
+                base_url: url || undefined,
+                model: model || undefined,
+                api_version: apiVersion || undefined
             };
             if (forcePublish) {
-                requestBody.tools = [PUBLISH_CANVAS_STORY_TOOL];
-                requestBody.tool_choice = { type: 'function', function: { name: 'publish_canvas_story' } };
+                proxyBody.tools = [PUBLISH_CANVAS_STORY_TOOL];
+                proxyBody.tool_choice = { type: 'function', function: { name: 'publish_canvas_story' } };
             } else if (!isLastStep) {
-                requestBody.tools = tools;
-                requestBody.tool_choice = 'auto';
+                proxyBody.tools = tools;
+                proxyBody.tool_choice = 'auto';
             }
-        }
 
-        const res = await fetchLlmJson({
-            url: cfg.url,
-            headers: cfg.headers,
-            body: requestBody,
-            providerBaseUrl: url,
-            abortSignal,
-            timeoutMs: REQUEST_TIMEOUT_MS
-        });
-        if (res.aborted) {
-            return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
-        }
+            const res = await fetchLlmJson({
+                url: '/llm/step',
+                headers: { 'Content-Type': 'application/json' },
+                body: proxyBody,
+                providerBaseUrl: url || 'server',
+                abortSignal,
+                timeoutMs: REQUEST_TIMEOUT_MS
+            });
+            if (res.aborted) {
+                return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
+            }
+            msg = res.data?.message;
+        } else {
+            let requestBody;
+            if (cfg.provider === 'anthropic') {
+                const anthropicPayload = toAnthropicMessages(messages);
+                requestBody = {
+                    model: cfg.model,
+                    max_tokens: 4096,
+                    temperature: 0.1,
+                    ...(anthropicPayload.system ? { system: anthropicPayload.system } : {}),
+                    messages: anthropicPayload.messages
+                };
+                if (forcePublish) {
+                    requestBody.tools = toAnthropicTools([PUBLISH_CANVAS_STORY_TOOL]);
+                    requestBody.tool_choice = toAnthropicToolChoice({ type: 'function', function: { name: 'publish_canvas_story' } });
+                } else if (!isLastStep) {
+                    requestBody.tools = toAnthropicTools(tools);
+                    requestBody.tool_choice = toAnthropicToolChoice('auto');
+                }
+            } else {
+                requestBody = {
+                    ...(cfg.provider === 'azure' ? {} : { model: cfg.model }),
+                    messages,
+                    temperature: 0.1
+                };
+                if (forcePublish) {
+                    requestBody.tools = [PUBLISH_CANVAS_STORY_TOOL];
+                    requestBody.tool_choice = { type: 'function', function: { name: 'publish_canvas_story' } };
+                } else if (!isLastStep) {
+                    requestBody.tools = tools;
+                    requestBody.tool_choice = 'auto';
+                }
+            }
 
-        const msg = cfg.provider === 'anthropic'
-            ? (Array.isArray(res.data?.content) ? parseAnthropicResponse(res.data) : null)
-            : res.data?.choices?.[0]?.message;
+            const res = await fetchLlmJson({
+                url: cfg.url,
+                headers: cfg.headers,
+                body: requestBody,
+                providerBaseUrl: url,
+                abortSignal,
+                timeoutMs: REQUEST_TIMEOUT_MS
+            });
+            if (res.aborted) {
+                return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
+            }
+
+            msg = cfg.provider === 'anthropic'
+                ? (Array.isArray(res.data?.content) ? parseAnthropicResponse(res.data) : null)
+                : res.data?.choices?.[0]?.message;
+        }
         if (!msg) {
             throw new Error('LLM returned an empty or invalid response.');
         }
