@@ -12,28 +12,38 @@ def inspect(ax, chart_intent: str = "") -> List[str]:
     findings: List[str] = []
     try:
         # 1. Zero-baseline integrity for length-encoded marks.
+        patches = list(getattr(ax, "patches", []))
+        rect_patches = [p for p in patches if "rectangle" in type(p).__name__.lower()]
+        wedges = [p for p in patches if "wedge" in type(p).__name__.lower()]
         if chart_intent in ("magnitude", "ranking", "comparison_discrete", "bar", ""):
-            if len(getattr(ax, "patches", [])) > 0:
-                orientation = _bar_orientation(ax)
+            if rect_patches and not (chart_intent == "" and wedges):
+                orientation = _bar_orientation(ax, rect_patches)
                 if orientation == "vertical":
-                    ymin, _ = ax.get_ylim()
+                    ymin, ymax = ax.get_ylim()
                     if ymin > 0.0:
                         findings.append(
                             "LINT [baseline]: vertical bar axis starts above 0; "
                             "set ylim lower bound to 0.")
+                    elif ymax < 0.0:
+                        findings.append(
+                            "LINT [baseline]: vertical bar axis ends below 0; "
+                            "set ylim upper bound to 0.")
                 elif orientation == "horizontal":
-                    xmin, _ = ax.get_xlim()
+                    xmin, xmax = ax.get_xlim()
                     if xmin > 0.0:
                         findings.append(
                             "LINT [baseline]: horizontal bar axis starts above 0; "
                             "set xlim lower bound to 0.")
+                    elif xmax < 0.0:
+                        findings.append(
+                            "LINT [baseline]: horizontal bar axis ends below 0; "
+                            "set xlim upper bound to 0.")
         # 2. Pie-slice overload (perceptually unreliable beyond few slices).
         try:
-            texts = ax.texts
-            if len(ax.patches) >= 6 and "pie" in str(type(ax)).lower():
+            if len(wedges) >= 6:
                 findings.append(
                     "LINT [pie]: 6+ slices detected; use sorted bar chart instead.")
-            elif len(ax.patches) >= 6 and chart_intent == "part_whole":
+            elif len(patches) >= 6 and chart_intent == "part_whole":
                 findings.append(
                     "LINT [pie]: 6+ categories in part-to-whole; use 100% "
                     "stacked bar or top-N + Other bar instead.")
@@ -91,10 +101,10 @@ def inspect(ax, chart_intent: str = "") -> List[str]:
     return findings
 
 
-def _bar_orientation(ax) -> str:
+def _bar_orientation(ax, patches=None) -> str:
     """Infer bar orientation from patch geometry."""
     try:
-        patches = list(ax.patches)
+        patches = list(ax.patches) if patches is None else list(patches)
         if not patches:
             return ""
         xs = [p.get_x() for p in patches]

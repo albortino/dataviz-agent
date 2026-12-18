@@ -4,7 +4,7 @@
  * AI diagram generation via backend agent, live rendering, zoom, and exports.
  */
 
-import { aggregateValues, aggregateFlows, getInitialViewColumns } from './data-transform.js';
+import { aggregateValues, aggregateFlows, getInitialViewColumns, detectType } from './data-transform.js';
 import {
     SHARED_CONFIG_OPTIONS,
     MERMAID_CONFIG_OPTIONS,
@@ -23,6 +23,7 @@ import {
     isInternalColumn,
     populateColumnSelects,
     bindAiModal,
+    copyToClipboard,
     withButtonSpinner
 } from './studio-utils.js';
 
@@ -139,10 +140,11 @@ export const MERMAID_PRESETS = MERMAID_DEMOS;
 const PRESET_CONFIGS = {
     sankey: { col1: 'Source Column', col2: 'Target Column', val: 'Value Column', agg: true },
     radar: { col1: 'Axis / Dimension Column', curves: true, agg: true },
-    treemap: { col1: 'Category (Level 1)', col2: 'Subcategory (Level 2)', val: 'Value Column', agg: true },
-    xychart: { col1: 'Category (X-Axis)', col2: 'Value (Y-Axis Metric)', agg: true },
-    pie: { col1: 'Category Slices', col2: 'Value (Metric)', agg: true },
-    flowchart: { col1: 'Source Node', col2: 'Target Node', agg: true }
+    treemap: { col1: 'Category (Level 1)', col2: 'Subcategory (Level 2)', val: 'Value Column', agg: true, limit: true },
+    xychart: { col1: 'Category (X-Axis)', col2: 'Value (Y-Axis Metric)', agg: true, limit: true },
+    pie: { col1: 'Category Slices', col2: 'Value (Metric)', agg: true, limit: true },
+    flowchart: { col1: 'Source Node', col2: 'Target Node', agg: true, limit: true },
+    erDiagram: { col1: 'Primary Entity Column', col2: 'Related Entity Column (Optional)' }
 };
 
 const toAsciiSafe = (str) => String(str ?? '')
@@ -153,7 +155,14 @@ const toAsciiSafe = (str) => String(str ?? '')
     .replace(/[^\x20-\x7E]/g, '')
     .trim();
 
-const safeQuote = (str) => String(str ?? '').replace(/"/g, "'").replace(/[\[\]]/g, '').trim();
+const stripNewlines = (str) => String(str ?? '').replace(/[\r\n]+/g, ' ').trim();
+
+const safeQuote = (str) => stripNewlines(str).replace(/"/g, "'").replace(/[\[\]]/g, '').trim();
+
+const safeExportName = (title, preset) => {
+    const raw = stripNewlines(title) || preset || 'mermaid-chart';
+    return raw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'mermaid-chart';
+};
 
 const groupByKey = (items, keyFn) => {
     if (typeof Object.groupBy === 'function') return Object.groupBy(items, keyFn);
@@ -164,28 +173,102 @@ const groupByKey = (items, keyFn) => {
     }, {});
 };
 
-const aggregateCategory = (data, catCol, valCol, aggFunc, limit = 10, sortByVal = false) => {
-    const groups = groupByKey(data, r => {
-        const val = r[catCol];
-        return (val !== undefined && val !== null && String(val).trim() !== '') ? String(val).trim() : 'Empty';
-    });
+const formatDateBucket = (val, unit) => {
+    const str = String(val ?? '').trim();
+    if (!unit || unit === 'none' || !str) return str;
+    const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const d = isoMatch
+        ? new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]))
+        : new Date(str);
+    if (isNaN(d.getTime())) return str;
+    const y = d.getFullYear();
+    const m = d.getMonth();
+    const day = d.getDate();
+    const pad2 = (n) => String(n).padStart(2, '0');
+    if (unit === 'year') return String(y);
+    if (unit === 'quarter') return `${y}-Q${Math.floor(m / 3) + 1}`;
+    if (unit === 'month') return `${y}-${pad2(m + 1)}`;
+    if (unit === 'day') return `${y}-${pad2(m + 1)}-${pad2(day)}`;
+    if (unit === 'week') {
+        const tmp = new Date(Date.UTC(y, m, day));
+        const dayNum = tmp.getUTCDay() || 7;
+        tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum);
+        const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
+        const weekNum = Math.ceil((((tmp - yearStart) / 86400000) + 1) / 7);
+        return `${tmp.getUTCFullYear()}-W${pad2(weekNum)}`;
+    }
+    return str;
+};
 
-    const entries = Object.entries(groups).map(([cat, rows]) => {
-        const vals = aggFunc === 'count'
-            ? rows.map(() => 1)
-            : rows.map(r => {
-                const raw = (valCol && r[valCol] !== undefined && r[valCol] !== null) ? r[valCol] : null;
-                if (raw === null || raw === '') return 1;
-                const parsed = parseFloat(raw);
-                return isNaN(parsed) ? 1 : parsed;
-            });
+const isTemporalColumn = (data, col) => {
+    if (!data || !col) return false;
+    const sample = [];
+    for (let i = 0; i < data.length && sample.length < 30; i++) {
+        const v = data[i][col];
+        if (v !== undefined && v !== null && String(v).trim() !== '') {
+            sample.push(detectType(v));
+        }
+    }
+    if (sample.length === 0) return false;
+    const dateCount = sample.filter(t => t === 'Date' || t === 'DateTime').length;
+    return dateCount / sample.length >= 0.8;
+};
+
+const aggregateCategory = (data, catCol, valCol, aggFunc, limit = 10, sortMode = 'default', bucketOther = true, options = {}) => {
+    const nullMode = options.nullMode || 'hide';
+    const dateUnit = options.dateUnit || 'none';
+    const filteredRows = [];
+    for (const r of data) {
+        const rawVal = r[catCol];
+        const isEmpty = rawVal === undefined || rawVal === null || String(rawVal).trim() === '';
+        if (isEmpty && nullMode === 'hide') continue;
+        filteredRows.push({ r, cat: isEmpty ? '(Empty)' : formatDateBucket(rawVal, dateUnit) });
+    }
+    const groups = groupByKey(filteredRows, item => item.cat);
+
+    const entries = Object.entries(groups).map(([cat, items]) => {
+        let vals;
+        if (aggFunc === 'count') {
+            vals = items.map(() => 1);
+        } else {
+            vals = [];
+            for (const { r } of items) {
+                if (!valCol || r[valCol] === undefined || r[valCol] === null || String(r[valCol]).trim() === '') {
+                    if (nullMode === 'zero') vals.push(0);
+                    continue;
+                }
+                const parsed = parseFloat(r[valCol]);
+                if (!isNaN(parsed) && isFinite(parsed)) vals.push(parsed);
+            }
+            if (vals.length === 0) return [cat, NaN];
+        }
         const res = Math.round(aggregateValues(vals, aggFunc) * 100) / 100;
         return [cat, res];
     });
 
     const valid = entries.filter(([, v]) => typeof v === 'number' && !isNaN(v));
-    if (sortByVal) valid.sort((a, b) => b[1] - a[1]);
-    return valid.slice(0, limit);
+    if (sortMode === 'desc' || sortMode === true) {
+        valid.sort((a, b) => b[1] - a[1]);
+    } else if (sortMode === 'asc') {
+        valid.sort((a, b) => a[1] - b[1]);
+    } else if (sortMode === 'alpha') {
+        valid.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    }
+
+    const totalCount = valid.length;
+    if (!limit || limit <= 0 || totalCount <= limit) {
+        return { items: valid, totalCount, bucketedCount: 0 };
+    }
+
+    const top = valid.slice(0, limit);
+    const rest = valid.slice(limit);
+    const canSumOther = bucketOther && (aggFunc === 'sum' || aggFunc === 'count' || aggFunc === 'none');
+    if (canSumOther && rest.length > 0) {
+        const otherSum = Math.round(rest.reduce((acc, [, v]) => acc + v, 0) * 100) / 100;
+        top.push(['Other', otherSum]);
+        return { items: top, totalCount, bucketedCount: rest.length };
+    }
+    return { items: top, totalCount, bucketedCount: 0 };
 };
 
 
@@ -194,6 +277,11 @@ export class MermaidManager {
         this.getData = options.getData || (() => []);
         this.zoomLevel = 1.0;
         this.renderTimeout = null;
+        this.titleTimeout = null;
+        this._renderSeq = 0;
+        this._pendingNotice = '';
+        this._onWindowMouseMove = null;
+        this._onWindowMouseUp = null;
 
         // DOM elements
         this.sidebar = document.getElementById('mermaid-sidebar');
@@ -211,6 +299,15 @@ export class MermaidManager {
         this.curvesClearBtn = document.getElementById('mermaid-curves-clear');
         this.valCol = document.getElementById('mermaid-val-col');
         this.aggFunc = document.getElementById('mermaid-agg-func');
+        this.limitGroup = document.getElementById('mermaid-limit-group');
+        this.sortOrderSelect = document.getElementById('mermaid-sort-order');
+        this.topNSelect = document.getElementById('mermaid-top-n');
+        this.dataModeGroup = document.getElementById('mermaid-data-mode-group');
+        this.scaleModeSelect = document.getElementById('mermaid-scale-mode');
+        this.nullHandlingSelect = document.getElementById('mermaid-null-handling');
+        this.dateUnitGroup = document.getElementById('mermaid-date-unit-group');
+        this.dateUnitSelect = document.getElementById('mermaid-date-unit');
+        this.copyMdBtn = document.getElementById('mermaid-copy-md-btn');
         this.demoBtn = document.getElementById('mermaid-demo-btn');
         this.aiBtn = document.getElementById('mermaid-ai-btn');
         this.configPanel = document.getElementById('mermaid-config-panel');
@@ -269,7 +366,7 @@ export class MermaidManager {
                 mermaid.initialize({
                     startOnLoad: false,
                     theme: 'default',
-                    securityLevel: 'loose',
+                    securityLevel: 'strict',
                     fontFamily: 'Inter, -apple-system, sans-serif'
                 });
             } catch (e) {
@@ -312,6 +409,16 @@ export class MermaidManager {
                 el.innerHTML = '';
             }
         });
+        if (this.chartTitleInput) this.chartTitleInput.value = '';
+        if (this.aggFunc) this.aggFunc.value = 'sum';
+        if (this.sortOrderSelect) this.sortOrderSelect.value = 'default';
+        if (this.topNSelect) this.topNSelect.value = '10';
+        if (this.scaleModeSelect) this.scaleModeSelect.value = 'abs';
+        if (this.nullHandlingSelect) this.nullHandlingSelect.value = 'hide';
+        if (this.dateUnitSelect) this.dateUnitSelect.value = 'none';
+        this.setSourceChartId(null);
+        this.setZoom(1.0);
+        this._pendingNotice = '';
         if (this.presetSelect) this.presetSelect.value = 'xychart';
         this.updateColumnOptions();
         this.updateUIControls();
@@ -362,6 +469,12 @@ export class MermaidManager {
         if (this.curvesGroup) this.curvesGroup.style.display = cfg?.curves ? 'flex' : 'none';
         if (this.valGroup) this.valGroup.style.display = cfg?.val ? 'flex' : 'none';
         if (this.aggGroup) this.aggGroup.style.display = cfg?.agg ? 'flex' : 'none';
+        if (this.limitGroup) this.limitGroup.style.display = cfg?.limit ? 'flex' : 'none';
+        const dataModePresets = ['xychart', 'pie', 'treemap', 'radar', 'flowchart', 'sankey'];
+        if (this.dataModeGroup) this.dataModeGroup.style.display = dataModePresets.includes(preset) ? 'flex' : 'none';
+        const col1 = this.sourceCol ? this.sourceCol.value : '';
+        const showDateUnit = ['xychart', 'pie', 'treemap'].includes(preset) && hasData && col1 && isTemporalColumn(this.getData(), col1);
+        if (this.dateUnitGroup) this.dateUnitGroup.style.display = showDateUnit ? 'flex' : 'none';
 
         if (this.sourceLabel && cfg?.col1) this.sourceLabel.textContent = cfg.col1;
         if (this.targetLabel && cfg?.col2) this.targetLabel.textContent = cfg.col2;
@@ -383,6 +496,8 @@ export class MermaidManager {
     /** Rebuild the per-chart config panels clustered by category from frontmatter. */
     renderConfigPanel() {
         if (!this.configPanel || !this.presetSelect) return;
+        // Skip rebuilding while the user is actively editing a control inside this panel.
+        if (this.configPanel.contains(document.activeElement)) return;
         const options = MERMAID_CONFIG_OPTIONS[this.presetSelect.value] || [];
         const { config } = splitFrontmatter(this.textEditor ? this.textEditor.value : '');
 
@@ -540,11 +655,11 @@ export class MermaidManager {
                                         .flatMap(m => m[1].split(',').map(Number))
                                         .filter(n => !isNaN(n));
                                     const maxFound = numbers.length > 0 ? Math.max(...numbers) : 10;
-                                    maxVal = maxFound > 0 ? String(Math.ceil(maxFound * 1.15)) : '10';
+                                    maxVal = maxFound > 0 ? String(Math.ceil(maxFound * 1.15)) : (numbers.length > 0 ? String(maxFound) : '10');
                                 }
                                 const newLine = `y-axis ${titlePart} 0 --> ${maxVal}`.replace(/\s+/g, ' ').trim();
                                 updatedBody = updatedBody.replace(yAxisRegex, `    ${newLine}`);
-                            } else {
+                            } else if (yMatch[3] === undefined || Number(yMatch[3]) === 0) {
                                 const newLine = `y-axis ${titlePart}`.trim();
                                 updatedBody = updatedBody.replace(yAxisRegex, `    ${newLine}`);
                             }
@@ -590,10 +705,14 @@ export class MermaidManager {
             const sample = currentData.find(r => r[c] !== null && r[c] !== undefined)?.[c];
             return typeof sample === 'number' || (!isNaN(parseFloat(sample)) && isFinite(sample));
         });
+        const preset = this.presetSelect?.value || 'xychart';
+        const prefersCategoricalTarget = ['sankey', 'treemap', 'flowchart', 'erDiagram'].includes(preset);
+        const catTarget = columns.find(c => c !== initialCols.categoricalCol) || initialCols.categoricalCol || '';
+        const targetDefault = prefersCategoricalTarget ? catTarget : (numCol || '');
 
         populateColumnSelects([
             { select: this.sourceCol, defaultVal: initialCols.categoricalCol, defaultIndex: 0 },
-            { select: this.targetCol, defaultIndex: 1, defaultVal: numCol || '' },
+            { select: this.targetCol, defaultIndex: 1, defaultVal: targetDefault },
             { select: this.valCol, includeNone: true, noneText: 'Row Count (1 per row)', defaultVal: numCol || '' }
         ], columns);
 
@@ -635,9 +754,27 @@ export class MermaidManager {
         const col2 = this.targetCol ? this.targetCol.value : '';
         const valCol = this.valCol ? this.valCol.value : '';
         const aggFunc = this.aggFunc ? this.aggFunc.value : 'sum';
+        const scaleMode = this.scaleModeSelect?.value || 'abs';
+        const nullMode = this.nullHandlingSelect?.value || 'hide';
+        const rawDateUnit = this.dateUnitSelect?.value || 'none';
+        const dateUnit = rawDateUnit !== 'none' && ['xychart', 'pie', 'treemap'].includes(preset) && col1 && isTemporalColumn(currentData, col1)
+            ? rawDateUnit
+            : 'none';
+        this._pendingNotice = '';
 
         if (preset === 'sankey') {
-            const topFlows = aggregateFlows(currentData, {
+            const flowRows = nullMode === 'hide' ? currentData : currentData.map(r => {
+                const next = { ...r };
+                if (nullMode === 'label') {
+                    if (col1 && (next[col1] === undefined || next[col1] === null || String(next[col1]).trim() === '')) next[col1] = '(Empty)';
+                    if (col2 && (next[col2] === undefined || next[col2] === null || String(next[col2]).trim() === '')) next[col2] = '(Empty)';
+                }
+                if (nullMode === 'zero' && valCol && (next[valCol] === undefined || next[valCol] === null || String(next[valCol]).trim() === '')) {
+                    next[valCol] = 0;
+                }
+                return next;
+            });
+            const topFlows = aggregateFlows(flowRows, {
                 sourceCol: col1,
                 targetCol: col2,
                 valCol,
@@ -652,7 +789,7 @@ export class MermaidManager {
                 return;
             }
 
-            const formatNode = (name) => `"${toAsciiSafe(name).replace(/"/g, "'") || 'Unknown'}"`;
+            const formatNode = (name) => `"${toAsciiSafe(stripNewlines(name)).replace(/"/g, "'") || 'Unknown'}"`;
 
             let code = `sankey-beta\n`;
             topFlows.forEach(({ source, target, value }) => {
@@ -672,28 +809,42 @@ export class MermaidManager {
                 return;
             }
 
-            const axisGroups = groupByKey(
-                currentData.filter(r => r[col1] !== undefined && r[col1] !== null && String(r[col1]).trim() !== ''),
-                r => String(r[col1]).trim()
-            );
+            const axisRows = nullMode === 'hide'
+                ? currentData.filter(r => r[col1] !== undefined && r[col1] !== null && String(r[col1]).trim() !== '')
+                : currentData;
+            const axisGroups = groupByKey(axisRows, r => {
+                const raw = r[col1];
+                return (raw !== undefined && raw !== null && String(raw).trim() !== '') ? String(raw).trim() : '(Empty)';
+            });
 
-            const topAxes = Object.keys(axisGroups).slice(0, 8);
+            const allAxes = Object.keys(axisGroups);
+            const topAxes = allAxes.slice(0, 8);
             if (topAxes.length < 3) {
+                this._pendingNotice = `Radar charts require at least 3 unique axes in "${col1}" (found ${topAxes.length}).`;
                 this.textEditor.value = '';
                 this.renderConfigPanel();
                 this.renderChart();
                 return;
             }
+            if (allAxes.length > topAxes.length) {
+                this._pendingNotice = `Showing top ${topAxes.length} of ${allAxes.length} unique axes.`;
+            }
 
             const cleanAxes = topAxes.map((ax, idx) => `ax_${idx + 1}["${safeQuote(ax)}"]`);
-            const titleStr = userTitle || `Comparison by ${col1}`;
-            let code = `radar-beta\n    title ${titleStr}\n    axis ${cleanAxes.join(', ')}\n`;
+            const titleStr = safeQuote(userTitle || `Comparison by ${col1}`);
+            let code = `radar-beta\n    title "${titleStr}"\n    axis ${cleanAxes.join(', ')}\n`;
 
             selectedCurves.forEach((curveCol, cIdx) => {
                 const valList = topAxes.map(ax => {
-                    const vals = axisGroups[ax]
-                        .map(r => r[curveCol])
-                        .filter(v => v !== undefined && v !== null);
+                    const vals = [];
+                    for (const r of axisGroups[ax]) {
+                        const v = r[curveCol];
+                        if (v === undefined || v === null || String(v).trim() === '') {
+                            if (nullMode === 'zero') vals.push(0);
+                            continue;
+                        }
+                        vals.push(v);
+                    }
                     return Math.round(aggregateValues(vals, aggFunc) * 100) / 100;
                 });
                 code += `    curve curve_${cIdx + 1}["${safeQuote(curveCol)}"]{${valList.join(', ')}}\n`;
@@ -709,17 +860,36 @@ export class MermaidManager {
                 return;
             }
 
-            const rootTitle = userTitle || `${col1} Distribution`;
+            const rootTitleBase = stripNewlines(userTitle || `${col1} Distribution`).replace(/"/g, "'");
+            const rootTitle = scaleMode === 'pct' ? `${rootTitleBase} (%)` : rootTitleBase;
             const tree = {};
 
             currentData.forEach(r => {
-                const c1 = String(r[col1] ?? 'Other').trim() || 'Other';
-                const c2 = col2 && col2 !== col1 ? (String(r[col2] ?? 'Detail').trim() || 'Detail') : null;
+                const rawC1 = r[col1];
+                const isEmptyC1 = rawC1 === undefined || rawC1 === null || String(rawC1).trim() === '';
+                if (isEmptyC1 && nullMode === 'hide') return;
+                const c1 = isEmptyC1 ? '(Empty)' : (stripNewlines(formatDateBucket(rawC1, dateUnit)) || '(Empty)');
+                let c2 = null;
+                if (col2 && col2 !== col1) {
+                    const rawC2 = r[col2];
+                    const isEmptyC2 = rawC2 === undefined || rawC2 === null || String(rawC2).trim() === '';
+                    if (isEmptyC2 && nullMode === 'hide') return;
+                    c2 = isEmptyC2 ? '(Empty)' : (stripNewlines(rawC2) || '(Empty)');
+                }
 
-                let v = 1;
-                if (valCol && r[valCol] !== undefined && r[valCol] !== null) {
-                    const p = parseFloat(r[valCol]);
-                    v = isNaN(p) ? 1 : Math.max(0, p);
+                let v = null;
+                if (valCol && aggFunc !== 'count') {
+                    const raw = r[valCol];
+                    if (raw === undefined || raw === null || String(raw).trim() === '') {
+                        if (nullMode === 'zero') v = 0;
+                        else return;
+                    } else {
+                        const p = parseFloat(raw);
+                        if (isNaN(p) || !isFinite(p)) return;
+                        v = Math.max(0, p);
+                    }
+                } else {
+                    v = 1;
                 }
 
                 tree[c1] = tree[c1] || {};
@@ -727,80 +897,244 @@ export class MermaidManager {
                 (tree[c1][subKey] = tree[c1][subKey] || []).push(v);
             });
 
-            let code = `treemap-beta\n    "${rootTitle.replace(/"/g, "'")}"\n`;
-            const topC1 = Object.entries(tree).slice(0, 10);
+            const sortMode = this.sortOrderSelect?.value || 'default';
+            const topNRaw = this.topNSelect?.value || '10';
+            const topNLimit = topNRaw === 'all' ? 0 : (parseInt(topNRaw, 10) || 10);
+            let code = `treemap-beta\n    "${rootTitle}"\n`;
+            let allC1 = Object.entries(tree).map(([c1Name, subMap]) => {
+                const total = Object.values(subMap).flat().reduce((acc, v) => acc + v, 0);
+                return [c1Name, subMap, total];
+            });
+            if (sortMode === 'desc') allC1.sort((a, b) => b[2] - a[2]);
+            else if (sortMode === 'asc') allC1.sort((a, b) => a[2] - b[2]);
+            else if (sortMode === 'alpha') allC1.sort((a, b) => a[0].localeCompare(b[0]));
+
+            const topC1 = topNLimit > 0 ? allC1.slice(0, topNLimit) : allC1;
+            const restC1 = topNLimit > 0 ? allC1.slice(topNLimit) : [];
+            if (restC1.length > 0) {
+                if (aggFunc === 'sum' || aggFunc === 'count' || aggFunc === 'none') {
+                    const otherTotal = Math.round(restC1.reduce((acc, [, , t]) => acc + t, 0) * 100) / 100;
+                    if (otherTotal > 0) {
+                        topC1.push(['Other', { __self__: [otherTotal] }, otherTotal]);
+                        this._pendingNotice = `Showing top ${topNLimit} of ${allC1.length} categories (${restC1.length} grouped into Other).`;
+                    }
+                } else {
+                    this._pendingNotice = `Showing top ${topNLimit} of ${allC1.length} treemap categories.`;
+                }
+            }
+            const treeNodes = [];
+            let grandTotal = 0;
             topC1.forEach(([c1Name, subMap]) => {
                 const subEntries = Object.entries(subMap);
                 if (subEntries.length === 1 && subEntries[0][0] === '__self__') {
                     const totalVal = Math.round(aggregateValues(subEntries[0][1], aggFunc) * 100) / 100;
-                    code += `        "${c1Name.replace(/"/g, "'")}": ${totalVal}\n`;
+                    if (totalVal > 0) {
+                        grandTotal += totalVal;
+                        treeNodes.push({ name: c1Name, value: totalVal });
+                    }
                 } else {
-                    code += `        "${c1Name.replace(/"/g, "'")}"\n`;
+                    const leaves = [];
                     subEntries.slice(0, 8).forEach(([c2Name, vals]) => {
                         const leafVal = Math.round(aggregateValues(vals, aggFunc) * 100) / 100;
                         if (leafVal > 0) {
-                            code += `            "${c2Name.replace(/"/g, "'")}": ${leafVal}\n`;
+                            grandTotal += leafVal;
+                            leaves.push({ name: c2Name, value: leafVal });
                         }
                     });
+                    if (leaves.length > 0) treeNodes.push({ name: c1Name, leaves });
+                }
+            });
+            const fmtVal = (v) => (scaleMode === 'pct' && grandTotal > 0) ? Math.round((v / grandTotal) * 1000) / 10 : v;
+            treeNodes.forEach(node => {
+                if (node.leaves) {
+                    const leafLines = node.leaves.map(l => `            "${l.name.replace(/"/g, "'")}": ${fmtVal(l.value)}\n`);
+                    code += `        "${node.name.replace(/"/g, "'")}"\n${leafLines.join('')}`;
+                } else {
+                    code += `        "${node.name.replace(/"/g, "'")}": ${fmtVal(node.value)}\n`;
                 }
             });
             this.textEditor.value = code;
 
         } else if (preset === 'pie') {
-            const aggregated = aggregateCategory(currentData, col1, col2, aggFunc, 10, true);
-            const title = userTitle || `Distribution of ${col1} (${aggFunc === 'none' ? (col2 || 'First') : `${aggFunc.toUpperCase()} ${col2 || 'rows'}`})`;
+            const sortMode = this.sortOrderSelect?.value === 'default' ? 'desc' : (this.sortOrderSelect?.value || 'desc');
+            const topNRaw = this.topNSelect?.value || '10';
+            const topNLimit = topNRaw === 'all' ? 0 : (parseInt(topNRaw, 10) || 10);
+            const { items: aggregated, totalCount, bucketedCount } = aggregateCategory(currentData, col1, col2, aggFunc, topNLimit, sortMode, true, { nullMode, dateUnit });
+            if (bucketedCount > 0) {
+                this._pendingNotice = `Showing top ${topNLimit} of ${totalCount} categories (${bucketedCount} grouped into Other).`;
+            } else if (totalCount > aggregated.length) {
+                this._pendingNotice = `Showing top ${aggregated.length} of ${totalCount} categories.`;
+            }
+            const pieTotal = scaleMode === 'pct' ? aggregated.reduce((acc, [, v]) => acc + v, 0) : 0;
+            const titleBase = stripNewlines(userTitle || `Distribution of ${col1} (${aggFunc === 'none' ? (col2 || 'First') : `${aggFunc.toUpperCase()} ${col2 || 'rows'}`})`).replace(/"/g, "'");
+            const title = scaleMode === 'pct' ? `${titleBase} (%)` : titleBase;
             let code = `pie title ${title}\n`;
             aggregated.forEach(([k, v]) => {
-                code += `    "${k.replace(/"/g, "'")}" : ${v}\n`;
+                const label = stripNewlines(k).replace(/"/g, "'");
+                const outVal = (scaleMode === 'pct' && pieTotal > 0) ? Math.round((v / pieTotal) * 1000) / 10 : v;
+                code += `    "${label}" : ${outVal}\n`;
             });
             this.textEditor.value = code;
 
         } else if (preset === 'flowchart') {
-            const pairs = {};
+            const pairValues = {};
             currentData.forEach(r => {
-                const s = String(r[col1] || '').trim();
-                const t = String(r[col2] || '').trim();
-                if (s && t) {
-                    const key = `${s}___${t}`;
-                    pairs[key] = (pairs[key] || 0) + 1;
+                const rawS = r[col1];
+                const rawT = r[col2];
+                const sEmpty = rawS === undefined || rawS === null || stripNewlines(rawS) === '';
+                const tEmpty = rawT === undefined || rawT === null || stripNewlines(rawT) === '';
+                if ((sEmpty || tEmpty) && nullMode === 'hide') return;
+                const s = sEmpty ? '(Empty)' : stripNewlines(rawS);
+                const t = tEmpty ? '(Empty)' : stripNewlines(rawT);
+                const key = JSON.stringify([s, t]);
+                if (!pairValues[key]) pairValues[key] = [];
+                if (valCol && aggFunc !== 'count') {
+                    const raw = r[valCol];
+                    if (raw === undefined || raw === null || String(raw).trim() === '') {
+                        if (nullMode === 'zero') pairValues[key].push(0);
+                        return;
+                    }
+                    const p = parseFloat(raw);
+                    if (!isNaN(p) && isFinite(p)) pairValues[key].push(p);
+                } else {
+                    pairValues[key].push(1);
                 }
             });
-            const topPairs = Object.entries(pairs)
-                .map(([k, count]) => [k, aggFunc === 'none' ? 1 : count])
-                .sort((a, b) => b[1] - a[1])
-                .slice(0, 16);
+            const sortMode = this.sortOrderSelect?.value || 'default';
+            const topNRaw = this.topNSelect?.value || '10';
+            const flowLimit = topNRaw === 'all' ? 100 : (parseInt(topNRaw, 10) || 10);
+            const allPairs = Object.entries(pairValues)
+                .filter(([, vals]) => vals.length > 0)
+                .map(([k, vals]) => [k, Math.round(aggregateValues(vals, aggFunc === 'none' ? 'first' : aggFunc) * 100) / 100])
+                .filter(([, v]) => typeof v === 'number' && !isNaN(v));
+            if (sortMode === 'asc') allPairs.sort((a, b) => a[1] - b[1]);
+            else if (sortMode === 'alpha') allPairs.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+            else allPairs.sort((a, b) => b[1] - a[1]);
+            const topPairs = allPairs.slice(0, flowLimit);
+            if (allPairs.length > topPairs.length) {
+                this._pendingNotice = `Showing top ${topPairs.length} of ${allPairs.length} flows.`;
+            }
 
             let code = `flowchart LR\n`;
-            if (userTitle) code += `    %% Title: ${userTitle}\n`;
+            if (userTitle) code += `    %% Title: ${stripNewlines(userTitle)}\n`;
             const nodeMap = {};
             let nodeIdx = 1;
             const getNodeId = (name) => {
                 if (!nodeMap[name]) nodeMap[name] = `node_${nodeIdx++}`;
                 return nodeMap[name];
             };
-            topPairs.forEach(([k, count]) => {
-                const [s, t] = k.split('___');
+            topPairs.forEach(([k, val]) => {
+                const [s, t] = JSON.parse(k);
                 const sId = getNodeId(s);
                 const tId = getNodeId(t);
-                code += `    ${sId}["${s.replace(/"/g, "'")}"] -->|"${count}"| ${tId}["${t.replace(/"/g, "'")}"]\n`;
+                code += `    ${sId}["${s.replace(/"/g, "'")}"] -->|"${val}"| ${tId}["${t.replace(/"/g, "'")}"]\n`;
             });
             this.textEditor.value = code;
 
         } else if (preset === 'xychart') {
-            const topGroups = aggregateCategory(currentData, col1, col2, aggFunc, 10, false);
-            const xLabels = topGroups.map(([k]) => `"${k.substring(0, 14).replace(/"/g, "'")}"`);
-            const yVals = topGroups.map(([, val]) => val);
-            const yLabel = aggFunc === 'none' ? (col2 || 'Value') : `${aggFunc.toUpperCase()} ${col2 || 'Count'}`;
-            const title = userTitle || `${col1} (${yLabel})`;
+            const sortMode = this.sortOrderSelect?.value || 'default';
+            const topNRaw = this.topNSelect?.value || '10';
+            const topNLimit = topNRaw === 'all' ? 0 : (parseInt(topNRaw, 10) || 10);
+            const { items: topGroups, totalCount, bucketedCount } = aggregateCategory(currentData, col1, col2, aggFunc, topNLimit, sortMode, true, { nullMode, dateUnit });
+            if (bucketedCount > 0) {
+                this._pendingNotice = `Showing top ${topNLimit} of ${totalCount} categories (${bucketedCount} grouped into Other).`;
+            } else if (totalCount > topGroups.length) {
+                this._pendingNotice = `Showing first ${topGroups.length} of ${totalCount} categories.`;
+            }
+            const xLabels = topGroups.map(([k]) => `"${stripNewlines(k).substring(0, 14).replace(/"/g, "'")}"`);
+            const rawYVals = topGroups.map(([, val]) => val);
+            const xyTotal = scaleMode === 'pct' ? rawYVals.reduce((acc, v) => acc + v, 0) : 0;
+            const yVals = (scaleMode === 'pct' && xyTotal > 0)
+                ? rawYVals.map(v => Math.round((v / xyTotal) * 1000) / 10)
+                : rawYVals;
+            const yLabelBase = stripNewlines(aggFunc === 'none' ? (col2 || 'Value') : `${aggFunc.toUpperCase()} ${col2 || 'Count'}`).replace(/"/g, "'");
+            const yLabel = scaleMode === 'pct' ? `${yLabelBase} (%)` : yLabelBase;
+            const title = stripNewlines(userTitle || `${col1} (${yLabel})`).replace(/"/g, "'");
             const maxVal = yVals.length > 0 ? Math.max(...yVals) : 10;
             const minVal = yVals.length > 0 ? Math.min(...yVals) : 0;
-            const yMin = minVal < 0 ? Math.floor(minVal * 1.1) : 0;
-            const yMax = maxVal > 0 ? Math.ceil(maxVal * 1.15) : 10;
+            const yMin = scaleMode === 'pct' ? 0 : (minVal < 0 ? Math.floor(minVal * 1.1) : 0);
+            const yMax = scaleMode === 'pct'
+                ? Math.max(100, Math.ceil(maxVal))
+                : (yVals.length === 0
+                    ? 10
+                    : (maxVal > 0 ? Math.ceil(maxVal * 1.15) : (minVal < 0 && maxVal < 0 ? Math.ceil(maxVal) : Math.max(maxVal, 0))));
             let code = `xychart-beta\n`;
-            code += `    title "${title.replace(/"/g, "'")}"\n`;
+            code += `    title "${title}"\n`;
             code += `    x-axis [${xLabels.join(', ')}]\n`;
             code += `    y-axis "${yLabel}" ${yMin} --> ${yMax}\n`;
             code += `    bar [${yVals.join(', ')}]\n`;
+            this.textEditor.value = code;
+
+        } else if (preset === 'erDiagram') {
+            const columns = Object.keys(currentData[0] || {}).filter(c => !isInternalColumn(c));
+            const toEntityId = (raw, fallback) => {
+                const cleaned = toAsciiSafe(raw || '').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+                if (!cleaned) return fallback;
+                return /^\d/.test(cleaned) ? `T_${cleaned}` : cleaned.toUpperCase();
+            };
+            const toAttrId = (raw, idx) => {
+                const cleaned = toAsciiSafe(raw || '').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+                if (!cleaned) return `col_${idx + 1}`;
+                return /^\d/.test(cleaned) ? `c_${cleaned}` : cleaned;
+            };
+            const inferErType = (colName) => {
+                const sample = currentData.slice(0, 50).map(r => r[colName]).filter(v => v !== null && v !== undefined && String(v).trim() !== '');
+                if (sample.length === 0) return 'string';
+                const types = sample.map(v => detectType(v));
+                if (types.every(t => t === 'Boolean')) return 'bool';
+                if (types.every(t => t === 'Date' || t === 'DateTime')) return 'date';
+                if (types.every(t => t === 'Number')) {
+                    return sample.every(v => Number.isInteger(Number(String(v).replace(/,/g, '')))) ? 'int' : 'float';
+                }
+                return 'string';
+            };
+            const primaryCol = col1 || columns[0] || '';
+            const relatedCol = col2 && col2 !== primaryCol ? col2 : '';
+            let code = 'erDiagram\n';
+            if (userTitle) code += `    %% Title: ${stripNewlines(userTitle)}\n`;
+
+            if (primaryCol && relatedCol) {
+                const e1 = toEntityId(primaryCol, 'ENTITY_A');
+                const e2 = toEntityId(relatedCol, 'ENTITY_B');
+                // Infer cardinality from observed pair uniqueness
+                const pSet = new Set();
+                const rSet = new Set();
+                const pairToR = new Map();
+                const rToP = new Map();
+                currentData.slice(0, 500).forEach(row => {
+                    const p = String(row[primaryCol] ?? '').trim();
+                    const r = String(row[relatedCol] ?? '').trim();
+                    if (!p || !r) return;
+                    pSet.add(p);
+                    rSet.add(r);
+                    if (!pairToR.has(p)) pairToR.set(p, new Set());
+                    pairToR.get(p).add(r);
+                    if (!rToP.has(r)) rToP.set(r, new Set());
+                    rToP.get(r).add(p);
+                });
+                const pHasManyR = [...pairToR.values()].some(s => s.size > 1);
+                const rHasManyP = [...rToP.values()].some(s => s.size > 1);
+                const rel = pHasManyR && rHasManyP ? '}o--o{' : (pHasManyR ? '||--o{' : (rHasManyP ? '}o--||' : '||--||'));
+                const extraCols = columns.filter(c => c !== primaryCol && c !== relatedCol).slice(0, 8);
+                code += `    ${e1} ${rel} ${e2} : "linked by"\n`;
+                code += `    ${e1} {\n        ${inferErType(primaryCol)} ${toAttrId(primaryCol, 0)} PK\n    }\n`;
+                code += `    ${e2} {\n        ${inferErType(relatedCol)} ${toAttrId(relatedCol, 1)} PK\n`;
+                extraCols.forEach((c, idx) => {
+                    code += `        ${inferErType(c)} ${toAttrId(c, idx + 2)}\n`;
+                });
+                code += `    }\n`;
+            } else {
+                const tableId = toEntityId(userTitle || 'DATASET', 'DATASET');
+                code += `    ${tableId} {\n`;
+                columns.slice(0, 14).forEach((c, idx) => {
+                    const pkTag = c === primaryCol ? ' PK' : '';
+                    code += `        ${inferErType(c)} ${toAttrId(c, idx)}${pkTag}\n`;
+                });
+                code += `    }\n`;
+                if (columns.length > 14) {
+                    this._pendingNotice = `Showing first 14 of ${columns.length} columns.`;
+                }
+            }
             this.textEditor.value = code;
 
         } else {
@@ -889,10 +1223,19 @@ export class MermaidManager {
 
     async renderChart() {
         if (!this.textEditor || !this.renderOutput) return;
+        const seq = ++this._renderSeq;
         const code = this.textEditor.value.trim();
         if (!code) {
             this.renderOutput.innerHTML = '<p class="mermaid-placeholder-text">Load a dataset and click "Generate Chart", or click "Show Demo" to see a sample chart.</p>';
-            if (this.errorNotice) this.errorNotice.classList.add('hidden');
+            if (this.errorNotice) {
+                if (this._pendingNotice) {
+                    this.errorNotice.textContent = this._pendingNotice;
+                    this.errorNotice.classList.remove('hidden');
+                } else {
+                    this.errorNotice.textContent = '';
+                    this.errorNotice.classList.add('hidden');
+                }
+            }
             return;
         }
 
@@ -905,11 +1248,17 @@ export class MermaidManager {
                 this.renderOutput.innerHTML = '<p class="mermaid-error-text">Mermaid library not loaded.</p>';
                 return;
             }
-            const uniqueId = `mermaid-svg-${Date.now()}`;
+            const uniqueId = `mermaid-svg-${Date.now()}-${seq}`;
             const { svg } = await mermaid.render(uniqueId, code);
+            if (seq !== this._renderSeq) return;
             this.renderOutput.innerHTML = svg;
             this.setZoom(this.zoomLevel);
+            if (this.errorNotice && this._pendingNotice) {
+                this.errorNotice.textContent = this._pendingNotice;
+                this.errorNotice.classList.remove('hidden');
+            }
         } catch (err) {
+            if (seq !== this._renderSeq) return;
             console.warn("Mermaid render error:", err);
             const stray = document.querySelectorAll(`[id^="dmermaid-svg-"], [id^="mermaid-svg-"]`);
             stray.forEach(el => {
@@ -1023,9 +1372,18 @@ export class MermaidManager {
             });
         }
 
-        [this.sourceCol, this.targetCol, this.valCol, this.aggFunc].forEach(el => {
+        if (this.copyMdBtn) {
+            this.copyMdBtn.addEventListener('click', () => {
+                const code = this.textEditor?.value?.trim();
+                if (!code) return;
+                copyToClipboard(`\`\`\`mermaid\n${code}\n\`\`\``, this.copyMdBtn);
+            });
+        }
+
+        [this.sourceCol, this.targetCol, this.valCol, this.aggFunc, this.sortOrderSelect, this.topNSelect, this.scaleModeSelect, this.nullHandlingSelect, this.dateUnitSelect].forEach(el => {
             if (el) {
                 el.addEventListener('change', () => {
+                    if (el === this.sourceCol) this.updateUIControls();
                     this.generateFromData();
                 });
             }
@@ -1033,15 +1391,27 @@ export class MermaidManager {
 
         if (this.chartTitleInput) {
             this.chartTitleInput.addEventListener('input', () => {
-                clearTimeout(this.renderTimeout);
-                this.renderTimeout = setTimeout(() => {
-                    this.generateFromData();
+                clearTimeout(this.titleTimeout);
+                this.titleTimeout = setTimeout(() => {
+                    const rawTitle = stripNewlines(this.chartTitleInput.value).replace(/"/g, "'");
+                    const code = this.textEditor?.value || '';
+                    if (code.trim() && /^\s*(?:title\s+|pie(?:\s+showData)?\s+title\s+|%% Title:\s*)/m.test(code)) {
+                        const updated = code
+                            .replace(/^([ \t]*title\s+)(?:"[^"]*"|.+)$/m, `$1"${rawTitle}"`)
+                            .replace(/^(pie(?:\s+showData)?\s+title\s+).+$/m, `$1${rawTitle}`)
+                            .replace(/^([ \t]*%% Title:\s*).*$/m, `$1${rawTitle}`);
+                        this.textEditor.value = updated;
+                        this.renderChart();
+                    } else if (!code.trim()) {
+                        this.generateFromData();
+                    }
                 }, 300);
             });
         }
 
         if (this.textEditor) {
             this.textEditor.addEventListener('input', () => {
+                this._pendingNotice = '';
                 clearTimeout(this.renderTimeout);
                 this.renderTimeout = setTimeout(() => {
                     this.renderConfigPanel();
@@ -1082,15 +1452,16 @@ export class MermaidManager {
                 scrollTop = this.canvasWrapper.scrollTop;
             });
 
-            window.addEventListener('mousemove', (e) => {
+            this._onWindowMouseMove = (e) => {
                 if (!isDragging) return;
                 this.canvasWrapper.scrollLeft = scrollLeft - (e.clientX - startX);
                 this.canvasWrapper.scrollTop = scrollTop - (e.clientY - startY);
-            });
-
-            window.addEventListener('mouseup', () => {
+            };
+            this._onWindowMouseUp = () => {
                 isDragging = false;
-            });
+            };
+            window.addEventListener('mousemove', this._onWindowMouseMove);
+            window.addEventListener('mouseup', this._onWindowMouseUp);
 
             this.canvasWrapper.addEventListener('wheel', (e) => {
                 if (e.ctrlKey || e.metaKey) {
@@ -1103,27 +1474,52 @@ export class MermaidManager {
 
         if (this.exportPngBtn) {
             this.exportPngBtn.addEventListener('click', () => {
-                exportSvg(this.renderOutput?.querySelector('svg'), 'png', 'mermaid-chart');
+                const name = safeExportName(this.chartTitleInput?.value, this.presetSelect?.value);
+                exportSvg(this.renderOutput?.querySelector('svg'), 'png', name);
             });
         }
 
         if (this.exportSvgBtn) {
             this.exportSvgBtn.addEventListener('click', () => {
-                exportSvg(this.renderOutput?.querySelector('svg'), 'svg', 'mermaid-chart');
+                const name = safeExportName(this.chartTitleInput?.value, this.presetSelect?.value);
+                exportSvg(this.renderOutput?.querySelector('svg'), 'svg', name);
             });
         }
     }
 
+    destroy() {
+        clearTimeout(this.renderTimeout);
+        clearTimeout(this.titleTimeout);
+        if (this._onWindowMouseMove) {
+            window.removeEventListener('mousemove', this._onWindowMouseMove);
+            this._onWindowMouseMove = null;
+        }
+        if (this._onWindowMouseUp) {
+            window.removeEventListener('mouseup', this._onWindowMouseUp);
+            this._onWindowMouseUp = null;
+        }
+    }
+
     exportState() {
+        const selectedCurves = this.curvesList
+            ? Array.from(this.curvesList.querySelectorAll('input:checked')).map(i => i.value)
+            : [];
         return {
             text: (this.textEditor && this.textEditor.value) || '',
-            preset: (this.presetSelect && this.presetSelect.value) || 'flowchart',
+            preset: (this.presetSelect && this.presetSelect.value) || 'xychart',
             title: (this.chartTitleInput && this.chartTitleInput.value) || '',
             sourceCol: (this.sourceCol && this.sourceCol.value) || '',
             targetCol: (this.targetCol && this.targetCol.value) || '',
             valCol: (this.valCol && this.valCol.value) || '',
             aggFunc: (this.aggFunc && this.aggFunc.value) || 'sum',
-            zoomLevel: this.zoomLevel || 1.0
+            sortOrder: (this.sortOrderSelect && this.sortOrderSelect.value) || 'default',
+            topN: (this.topNSelect && this.topNSelect.value) || '10',
+            scaleMode: (this.scaleModeSelect && this.scaleModeSelect.value) || 'abs',
+            nullHandling: (this.nullHandlingSelect && this.nullHandlingSelect.value) || 'hide',
+            dateUnit: (this.dateUnitSelect && this.dateUnitSelect.value) || 'none',
+            zoomLevel: this.zoomLevel || 1.0,
+            curvesList: selectedCurves,
+            sourceChartId: this.sourceChartId || null
         };
     }
 
@@ -1135,10 +1531,24 @@ export class MermaidManager {
         }
         this.updateUIControls();
         if (state.title !== undefined && this.chartTitleInput) this.chartTitleInput.value = state.title;
-        if (state.sourceCol && this.sourceCol) this.sourceCol.value = state.sourceCol;
-        if (state.targetCol && this.targetCol) this.targetCol.value = state.targetCol;
-        if (state.valCol && this.valCol) this.valCol.value = state.valCol;
+        if (state.sourceCol !== undefined && this.sourceCol) this.sourceCol.value = state.sourceCol;
+        if (state.targetCol !== undefined && this.targetCol) this.targetCol.value = state.targetCol;
+        if (state.valCol !== undefined && this.valCol) this.valCol.value = state.valCol;
         if (state.aggFunc && this.aggFunc) this.aggFunc.value = state.aggFunc;
+        if (state.sortOrder && this.sortOrderSelect) this.sortOrderSelect.value = state.sortOrder;
+        if (state.topN && this.topNSelect) this.topNSelect.value = state.topN;
+        if (state.scaleMode && this.scaleModeSelect) this.scaleModeSelect.value = state.scaleMode;
+        if (state.nullHandling && this.nullHandlingSelect) this.nullHandlingSelect.value = state.nullHandling;
+        if (state.dateUnit && this.dateUnitSelect) this.dateUnitSelect.value = state.dateUnit;
+        this.updateUIControls();
+        if (Array.isArray(state.curvesList) && this.curvesList) {
+            this.curvesList.querySelectorAll('input[type="checkbox"]').forEach(chk => {
+                chk.checked = state.curvesList.includes(chk.value);
+            });
+        }
+        if (state.sourceChartId !== undefined) {
+            this.setSourceChartId(state.sourceChartId);
+        }
         if (typeof state.zoomLevel === 'number') {
             this.setZoom(state.zoomLevel);
         }

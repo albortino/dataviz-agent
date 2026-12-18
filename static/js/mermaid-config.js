@@ -124,7 +124,10 @@ function parseScalar(raw) {
     if (v === 'false') return false;
     if (v === 'null' || v === '~') return null;
     if (/^-?\d+(\.\d+)?$/.test(v)) return Number(v);
-    if (v.length > 1 && ((v[0] === "'" && v.endsWith("'")) || (v[0] === '"' && v.endsWith('"')))) {
+    if (v.length > 1 && v[0] === "'" && v.endsWith("'")) {
+        return v.slice(1, -1).replace(/''/g, "'");
+    }
+    if (v.length > 1 && v[0] === '"' && v.endsWith('"')) {
         return v.slice(1, -1);
     }
     if (v.startsWith('[') && v.endsWith(']')) {
@@ -156,6 +159,7 @@ function parseYaml(text) {
 }
 
 function yamlScalar(value) {
+    if (Array.isArray(value)) return `[${value.map(yamlScalar).join(', ')}]`;
     if (typeof value !== 'string') return String(value);
     // Values with spaces, commas, colons or # must be quoted to stay parseable.
     return /^[A-Za-z0-9_.-]+$/.test(value) ? value : `'${value.replace(/'/g, "''")}'`;
@@ -178,9 +182,9 @@ function toYaml(node, depth) {
  * frontmatter and frontmatter without a config key.
  */
 export function splitFrontmatter(code) {
-    const match = /^\s*---\r?\n([\s\S]*?)\r?\n---[ \t]*\r?\n?/.exec(code);
+    const match = /^\s*---\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*\r?\n?/.exec(code);
     if (!match) return { config: {}, frontmatter: {}, body: code };
-    const frontmatter = parseYaml(match[1]);
+    const frontmatter = match[1] ? parseYaml(match[1]) : {};
     const config = frontmatter.config && typeof frontmatter.config === 'object' ? frontmatter.config : {};
     return { config, frontmatter, body: code.slice(match[0].length) };
 }
@@ -195,17 +199,23 @@ export function serializeConfig(config) {
     return serializeFrontmatter(config && Object.keys(config).length > 0 ? { config } : {});
 }
 
+function deepMerge(target, source) {
+    const out = { ...target };
+    Object.entries(source).forEach(([key, value]) => {
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+            const base = out[key] && typeof out[key] === 'object' && !Array.isArray(out[key]) ? out[key] : {};
+            out[key] = deepMerge(base, value);
+        } else {
+            out[key] = value;
+        }
+    });
+    return out;
+}
+
 /** Deep-merge `updates` into the frontmatter config of `code`, keeping the body. */
 export function mergeConfig(code, updates) {
     const { frontmatter, body } = splitFrontmatter(code);
     const config = frontmatter.config && typeof frontmatter.config === 'object' ? frontmatter.config : {};
-    frontmatter.config = config;
-    Object.entries(updates).forEach(([key, value]) => {
-        if (value && typeof value === 'object' && !Array.isArray(value)) {
-            config[key] = { ...(config[key] || {}), ...value };
-        } else {
-            config[key] = value;
-        }
-    });
+    frontmatter.config = deepMerge(config, updates);
     return serializeFrontmatter(frontmatter) + body;
 }

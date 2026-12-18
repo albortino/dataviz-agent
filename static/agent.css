@@ -217,8 +217,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    min-height: 48px;
-    padding: 8px 1rem;
+    min-height: 42px;
+    padding: 6px 0.875rem;
     border-bottom: 1px solid var(--c-border);
     background: var(--c-surface);
     flex-shrink: 0;
@@ -227,32 +227,32 @@
 .copilot-header-brand {
     display: flex;
     align-items: center;
-    gap: 0.6rem;
+    gap: 0.5rem;
 }
 
 .copilot-avatar {
-    width: 26px;
-    height: 26px;
+    width: 22px;
+    height: 22px;
     border-radius: var(--r-sm);
     background: var(--c-primary-soft);
     color: var(--c-primary);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 0.8rem;
+    font-size: 0.72rem;
 }
 
 .copilot-brand-text {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.4rem;
 }
 
 .copilot-header-title {
-    font-size: var(--fs-14);
+    font-size: var(--fs-13);
     font-weight: var(--fw-semi);
     color: var(--c-ink);
-    letter-spacing: -0.015em;
+    letter-spacing: -0.01em;
 }
 
 .copilot-status-chip {
@@ -312,10 +312,10 @@
 
 .copilot-action-btn,
 .copilot-header-actions .modal-close-btn {
-    width: 28px;
-    height: 28px;
-    min-width: 28px;
-    min-height: 28px;
+    width: 26px;
+    height: 26px;
+    min-width: 26px;
+    min-height: 26px;
     border-radius: var(--r-sm);
     border: 1px solid transparent;
     background: transparent;
@@ -323,7 +323,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: var(--fs-13);
+    font-size: var(--fs-12);
     cursor: pointer;
     transition: all var(--transition-fast);
 }

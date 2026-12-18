@@ -27,6 +27,51 @@ export const AGENT_ACTIONS = [
     { id: 'recommend-charts', label: 'Recommend best charts', icon: 'fa-chart-line', prompt: 'Recommend the top 3 most insightful visualizations for this dataset', description: 'Suggest the top 3 visualizations for this dataset' }
 ];
 
+const THINKING_STATUS_MESSAGES = [
+    'Reviewing your question...',
+    'Reading dataset schema...',
+    'Checking Canvas working memory...',
+    'Forming hypotheses...',
+    'Planning next SQL check...',
+    'Evaluating key columns...',
+    'Checking distributions...',
+    'Looking for notable segments...',
+    'Weighing possible explanations...',
+    'Checking for data anomalies...',
+    'Deciding which chart fits best...',
+    'Verifying numbers...',
+    'Cross-checking earlier notes...',
+    'Thinking through edge cases...',
+    'Synthesizing findings...',
+    'Keeping response concise...',
+    'Preparing Canvas updates...',
+    'Checking if more detail is needed...',
+    'Refining takeaway...',
+    'Almost ready...'
+];
+
+const TOOL_STATUS_LABELS = {
+    execute_sql: 'Running SQL query',
+    audit_dataset: 'Auditing data quality',
+    summarize_dataset: 'Summarizing dataset',
+    get_statistics: 'Computing statistics',
+    calculate_correlation: 'Checking correlations',
+    calculate_sum: 'Summing column values',
+    calculate_mean: 'Calculating average',
+    list_columns: 'Listing columns',
+    propose_column: 'Drafting derived column',
+    create_canvas_text_card: 'Writing AGENT note on Canvas',
+    create_canvas_vega_card: 'Plotting chart on Canvas',
+    update_canvas_text_card: 'Updating AGENT note on Canvas'
+};
+
+function formatToolStatus(toolNames = '') {
+    const names = String(toolNames).split(',').map(s => s.trim()).filter(Boolean);
+    if (names.length === 0) return 'Working on next step...';
+    const labels = [...new Set(names.map(n => TOOL_STATUS_LABELS[n] || `Running ${n}`))];
+    return labels.join(' · ');
+}
+
 function hasInlineVegaValues(vegaSpec) {
     if (!vegaSpec) return false;
     try {
@@ -1591,26 +1636,42 @@ plt.show()`;
                     })
                     : null;
 
-                agentMsg.innerHTML = `<div class="chat-analyzing-indicator"><i class="fa-solid fa-spinner fa-spin text-primary-icon"></i><span>${this.guidedExploreActive ? 'Guided Explore inspecting data & Canvas memory...' : 'Connecting directly to LLM from browser...'}</span></div>`;
-                this.scrollChatToBottom();
+                let statusIdx = 0;
+                const renderStatus = (label, iconClass = 'fa-spinner fa-spin') => {
+                    agentMsg.innerHTML = `<div class="chat-analyzing-indicator"><i class="fa-solid ${iconClass} text-primary-icon"></i><span>${escapeHtml(label)}</span></div>`;
+                    this.scrollChatToBottom();
+                };
+                renderStatus(this.guidedExploreActive ? THINKING_STATUS_MESSAGES[0] : 'Connecting directly to LLM from browser...');
+                const thinkingTimer = setInterval(() => {
+                    statusIdx = (statusIdx + 1) % THINKING_STATUS_MESSAGES.length;
+                    renderStatus(THINKING_STATUS_MESSAGES[statusIdx]);
+                }, 2600);
 
-                result = await runBrowserDirectAgent({
-                    userQuery: text,
-                    messages: conversationMessages,
-                    apiKey,
-                    baseUrl,
-                    model,
-                    apiVersion,
-                    directBrowser: isDirectBrowser,
-                    activeSkills,
-                    duckdbEngine: window.duckdbEngine,
-                    canvasTools,
-                    canvasMemory,
-                    onProgress: ({ step, toolNames }) => {
-                        agentMsg.innerHTML = `<div class="chat-analyzing-indicator"><i class="fa-solid fa-bolt text-primary-icon"></i><span>[Step ${step}] Executing (${escapeHtml(toolNames)})...</span></div>`;
-                        this.scrollChatToBottom();
-                    }
-                });
+                try {
+                    result = await runBrowserDirectAgent({
+                        userQuery: text,
+                        messages: conversationMessages,
+                        apiKey,
+                        baseUrl,
+                        model,
+                        apiVersion,
+                        directBrowser: isDirectBrowser,
+                        activeSkills,
+                        duckdbEngine: window.duckdbEngine,
+                        canvasTools,
+                        canvasMemory,
+                        onProgress: ({ step, toolNames, phase }) => {
+                            if (phase === 'thinking') {
+                                statusIdx = (step - 1) % THINKING_STATUS_MESSAGES.length;
+                                renderStatus(`[Step ${step}] ${THINKING_STATUS_MESSAGES[statusIdx]}`);
+                            } else {
+                                renderStatus(`[Step ${step}] ${formatToolStatus(toolNames)}...`, 'fa-bolt');
+                            }
+                        }
+                    });
+                } finally {
+                    clearInterval(thinkingTimer);
+                }
                 if (result.proposals && result.proposals.length > 0) {
                     collectedProposals = collectedProposals.concat(result.proposals);
                 }

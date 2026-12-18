@@ -93,7 +93,7 @@ export function compileExplorerIntent(intent = {}, datasetSchema = []) {
             dimensions,
             measures,
             rows: resolveShelf(intent?.y, true),
-            columns: resolveShelf(intent?.x, false),
+            columns: resolveShelf(intent?.x, true),
             color: resolveShelf(intent?.color, false),
             size: resolveShelf(intent?.size, true),
             filters
@@ -292,9 +292,28 @@ export class GraphicWalkerManager {
         this.lastDataLength = 0;
         this.storeRef = { current: null };
         this.pendingSpec = null;
+        this._pendingSpecTimer = null;
     }
 
     init() {}
+
+    _clearPendingSpecTimer() {
+        if (this._pendingSpecTimer) {
+            clearTimeout(this._pendingSpecTimer);
+            this._pendingSpecTimer = null;
+        }
+    }
+
+    _unmountInstance() {
+        if (this.instance && typeof this.instance.unmount === 'function') {
+            try {
+                this.instance.unmount();
+            } catch (e) {
+                console.warn('Could not unmount Graphic-Walker instance:', e);
+            }
+        }
+        this.instance = null;
+    }
 
     /**
      * Dynamically inject a script tag and wait for it to load
@@ -307,7 +326,10 @@ export class GraphicWalkerManager {
                     return resolve();
                 }
                 existing.addEventListener('load', () => resolve(), { once: true });
-                existing.addEventListener('error', (err) => reject(err), { once: true });
+                existing.addEventListener('error', (err) => {
+                    existing.remove();
+                    reject(err);
+                }, { once: true });
                 return;
             }
 
@@ -318,7 +340,10 @@ export class GraphicWalkerManager {
                 script.dataset.loaded = 'true';
                 resolve();
             };
-            script.onerror = () => reject(new Error(`Failed to load script: ${src}`));
+            script.onerror = () => {
+                script.remove();
+                reject(new Error(`Failed to load script: ${src}`));
+            };
             document.head.appendChild(script);
         });
     }
@@ -376,9 +401,10 @@ export class GraphicWalkerManager {
                     clean[k] = isNaN(v) ? null : v;
                 } else if (typeof v === 'string') {
                     const trimmed = v.trim();
+                    const hasLeadingZero = /^-?0\d/.test(trimmed);
                     if (trimmed === '') {
                         clean[k] = null;
-                    } else if (!isNaN(Number(trimmed)) && !isNaN(parseFloat(trimmed))) {
+                    } else if (!hasLeadingZero && !isNaN(Number(trimmed)) && !isNaN(parseFloat(trimmed))) {
                         clean[k] = Number(trimmed);
                     } else {
                         clean[k] = v;
@@ -396,8 +422,15 @@ export class GraphicWalkerManager {
      */
     inferRawFields(data) {
         if (!data || !Array.isArray(data) || data.length === 0) return [];
-        const sampleRow = data[0] || {};
-        const keys = Object.keys(sampleRow);
+        const keySet = new Set();
+        const keyScanLimit = Math.min(data.length, 50);
+        for (let i = 0; i < keyScanLimit; i++) {
+            const row = data[i];
+            if (row && typeof row === 'object') {
+                for (const k of Object.keys(row)) keySet.add(k);
+            }
+        }
+        const keys = Array.from(keySet);
 
         return keys.map(key => {
             let isNumeric = true;
@@ -405,19 +438,21 @@ export class GraphicWalkerManager {
             let nonNullCount = 0;
 
             for (let i = 0; i < Math.min(data.length, 100); i++) {
-                const val = data[i][key];
+                const val = data[i]?.[key];
                 if (val === null || val === undefined || val === '') continue;
                 nonNullCount++;
 
                 if (typeof val === 'number') {
-                    if (isNaN(val)) isNumeric = false;
+                    if (!Number.isFinite(val)) isNumeric = false;
                 } else if (typeof val === 'string') {
                     const trimmed = val.trim();
-                    if (!isNaN(Number(trimmed))) {
+                    const num = Number(trimmed);
+                    if (Number.isFinite(num) && !/^-?0\d/.test(trimmed)) {
                         // numeric string
                     } else if (
                         trimmed.length >= 6 &&
-                        (trimmed.includes('-') || trimmed.includes('/')) &&
+                        /[\/\-\.]/.test(trimmed) &&
+                        (trimmed.match(/[\/\-\.]/g) || []).length >= 2 &&
                         !isNaN(Date.parse(trimmed))
                     ) {
                         isTemporal = true;
@@ -471,7 +506,7 @@ export class GraphicWalkerManager {
         const targetSpec = initialSpec || this.pendingSpec;
 
         // Avoid re-rendering if data reference, length, and spec haven't changed
-        if (this.hasRenderedData && this.lastDataRef === rawData && this.lastDataLength === rawData.length && !initialSpec) {
+        if (this.hasRenderedData && this.lastDataRef === rawData && this.lastDataLength === rawData.length && !initialSpec && !this.pendingSpec) {
             return;
         }
 
@@ -482,7 +517,9 @@ export class GraphicWalkerManager {
             const cleanData = this.sanitizeData(rawData);
             const rawFields = this.inferRawFields(cleanData);
 
-            // Clear previous instance/DOM
+            // Cancel any queued spec apply and unmount previous React tree before clearing DOM
+            this._clearPendingSpecTimer();
+            this._unmountInstance();
             this.root.innerHTML = '';
 
             const props = {
@@ -503,12 +540,19 @@ export class GraphicWalkerManager {
             this.instance = embed(this.root, props);
 
             if (targetSpec) {
-                setTimeout(() => {
+                this._pendingSpecTimer = setTimeout(() => {
+                    this._pendingSpecTimer = null;
                     try {
-                        if (this.storeRef && this.storeRef.current && typeof this.storeRef.current.importCode === 'function') {
-                            this.storeRef.current.importCode(targetSpec);
-                        } else if (this.storeRef && this.storeRef.current && this.storeRef.current.store && typeof this.storeRef.current.store.importCode === 'function') {
-                            this.storeRef.current.store.importCode(targetSpec);
+                        const importer = typeof this.storeRef?.current?.importCode === 'function'
+                            ? () => this.storeRef.current.importCode(targetSpec)
+                            : (typeof this.storeRef?.current?.store?.importCode === 'function'
+                                ? () => this.storeRef.current.store.importCode(targetSpec)
+                                : null);
+                        if (importer) {
+                            importer();
+                            if (this.pendingSpec === targetSpec) {
+                                this.pendingSpec = null;
+                            }
                         }
                     } catch (e) {
                         console.warn('Could not apply Graphic-Walker spec via storeRef:', e);
@@ -548,10 +592,11 @@ export class GraphicWalkerManager {
     }
 
     reset() {
+        this._clearPendingSpecTimer();
+        this._unmountInstance();
         this.hasRenderedData = false;
         this.lastDataRef = null;
         this.lastDataLength = 0;
-        this.instance = null;
         this.storeRef = { current: null };
         this.pendingSpec = null;
         if (this.root) {
@@ -607,9 +652,14 @@ export class GraphicWalkerManager {
     importState(state) {
         if (!state || !state.spec) return;
         this.pendingSpec = state.spec;
-        if (this.storeRef && this.storeRef.current && typeof this.storeRef.current.importCode === 'function') {
+        const importer = typeof this.storeRef?.current?.importCode === 'function'
+            ? () => this.storeRef.current.importCode(state.spec)
+            : (typeof this.storeRef?.current?.store?.importCode === 'function'
+                ? () => this.storeRef.current.store.importCode(state.spec)
+                : null);
+        if (importer) {
             try {
-                this.storeRef.current.importCode(state.spec);
+                importer();
                 this.pendingSpec = null;
                 return;
             } catch (err) {

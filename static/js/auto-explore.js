@@ -26,14 +26,21 @@ export function normalizeVegaSpec(rawSpec) {
         }
     }
     if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
-    if (!spec.mark && !spec.layer && !spec.facet && !spec.hconcat && !spec.vconcat && !spec.concat) {
+    if (!spec.mark && !spec.layer && !spec.facet && !spec.repeat && !spec.spec && !spec.hconcat && !spec.vconcat && !spec.concat) {
         return null;
     }
+    const maxCardWidth = COL_WIDTH - 40;
+    const width = (typeof spec.width === 'number' && spec.width > 0 && spec.width < maxCardWidth)
+        ? spec.width
+        : 'container';
+    const height = (typeof spec.height === 'number' && spec.height > 0)
+        ? Math.min(spec.height, 320)
+        : 220;
     return {
         $schema: 'https://vega.github.io/schema/vega-lite/v5.json',
-        width: 'container',
-        height: 220,
-        ...spec
+        ...spec,
+        width,
+        height
     };
 }
 
@@ -129,6 +136,7 @@ export function computeStoryboardLayout(existingCards = [], storyPayload = {}) {
 
     const { x: offsetX, y: offsetY } = findFreeStoryboardOrigin(cardsList, summaryWidth, totalStoryHeight);
     const now = Date.now();
+    const datasetName = storyPayload?.datasetName || 'Dataset';
 
     const items = [
         {
@@ -140,7 +148,7 @@ export function computeStoryboardLayout(existingCards = [], storyPayload = {}) {
                 },
                 source: {
                     origin: 'agent',
-                    datasetName: 'Auto-Explore',
+                    datasetName,
                     timestamp: now
                 }
             },
@@ -165,14 +173,18 @@ export function computeStoryboardLayout(existingCards = [], storyPayload = {}) {
             const chartTitle = typeof spec.title === 'string'
                 ? spec.title
                 : (specs.length > 1 ? `${sec.title || `Section ${idx + 1}`} (${chartIdx + 1})` : (sec.title || `Chart ${idx + 1}`));
+            const payload = { spec };
+            if (!Array.isArray(spec.data?.values) || spec.data.values.length === 0) {
+                payload.dataRef = 'active-dataset';
+            }
             items.push({
                 cardData: {
                     type: 'vega',
                     title: chartTitle,
-                    payload: { spec },
+                    payload,
                     source: {
                         origin: 'agent',
-                        datasetName: 'Auto-Explore',
+                        datasetName,
                         timestamp: now
                     }
                 },
@@ -188,7 +200,7 @@ export function computeStoryboardLayout(existingCards = [], storyPayload = {}) {
                 payload: { content: sec.narrative || '' },
                 source: {
                     origin: 'agent',
-                    datasetName: 'Auto-Explore',
+                    datasetName,
                     timestamp: now
                 }
             },
@@ -212,7 +224,7 @@ export function computeStoryboardLayout(existingCards = [], storyPayload = {}) {
                     },
                     source: {
                         origin: 'agent',
-                        datasetName: 'Auto-Explore',
+                        datasetName,
                         timestamp: now
                     }
                 },
@@ -259,7 +271,7 @@ export function readAgentCanvasMemory(canvasMgr, { maxChars = 6000 } = {}) {
 
     for (const card of agentCards) {
         let entry = '';
-        if (card.type === 'text') {
+        if (card.type === 'text' || card.type === 'markdown') {
             const rawContent = String(card.payload?.content || '');
             const userEdited = Boolean(card.meta?.userEdited) || (
                 card.meta?.lastAgentContent !== undefined && rawContent !== card.meta.lastAgentContent
@@ -289,7 +301,8 @@ export function readAgentCanvasMemory(canvasMgr, { maxChars = 6000 } = {}) {
     };
 }
 
-export function createCanvasToolHandlers(canvasMgr, { onCardWritten } = {}) {
+export function createCanvasToolHandlers(canvasMgr, { onCardWritten, getDatasetName } = {}) {
+    const activeDatasetName = () => getDatasetName?.() || 'Dataset';
     return {
         createTextCard({ content } = {}) {
             if (!canvasMgr) return { ok: false, error: 'Canvas manager is unavailable.' };
@@ -310,7 +323,7 @@ export function createCanvasToolHandlers(canvasMgr, { onCardWritten } = {}) {
                 meta: { lastAgentContent: prefixed, userEdited: false },
                 source: {
                     origin: 'agent',
-                    datasetName: 'Explore',
+                    datasetName: activeDatasetName(),
                     timestamp: Date.now()
                 },
                 ...coords
@@ -345,7 +358,7 @@ export function createCanvasToolHandlers(canvasMgr, { onCardWritten } = {}) {
                 payload,
                 source: {
                     origin: 'agent',
-                    datasetName: 'Explore',
+                    datasetName: activeDatasetName(),
                     timestamp: Date.now()
                 },
                 ...coords
@@ -369,7 +382,7 @@ export function createCanvasToolHandlers(canvasMgr, { onCardWritten } = {}) {
             if (!existing) {
                 return { ok: false, error: `Card '${card_id}' not found on Canvas.` };
             }
-            if (existing.type !== 'text') {
+            if (existing.type !== 'text' && existing.type !== 'markdown') {
                 return { ok: false, error: `Card '${card_id}' is not a text card.` };
             }
             if (!isAgentCard(existing)) {
@@ -404,6 +417,7 @@ export class AutoExploreController {
         this.statusPillEl = options.statusPillEl || (typeof document !== 'undefined' ? document.getElementById('auto-explore-status-pill') : null);
         this.getData = options.getData || (() => []);
         this.getSchema = options.getSchema || (() => []);
+        this.getDatasetName = options.getDatasetName || null;
         this.getCanvasManager = options.getCanvasManager || (() => null);
         this.getAgentConfig = options.getAgentConfig || (() => ({ hasKey: false }));
         this.getDuckDBEngine = options.getDuckDBEngine || (() => (typeof window !== 'undefined' ? window.duckdbEngine : null));
@@ -425,7 +439,10 @@ export class AutoExploreController {
 
     onDatasetLoaded() {
         this.userInteractedWithTable = false;
-        if (!this.running) {
+        this.focusText = '';
+        if (this.running) {
+            this.cancelRun();
+        } else {
             this.clearStatusPill();
         }
     }
@@ -439,6 +456,13 @@ export class AutoExploreController {
     renderRunningPill() {
         if (!this.statusPillEl) return;
         const elapsed = Math.max(0, Math.floor((Date.now() - this.startedAt) / 1000));
+        const label = `Step ${this.currentStep}/4: ${this.currentLabel} (${elapsed}s)`;
+        const existingText = this.statusPillEl.querySelector('.auto-explore-status-text');
+        if (existingText) {
+            existingText.textContent = label;
+            return;
+        }
+
         this.statusPillEl.setAttribute('aria-live', 'polite');
         this.statusPillEl.classList.remove('hidden');
         this.statusPillEl.innerHTML = '';
@@ -450,7 +474,7 @@ export class AutoExploreController {
 
         const text = document.createElement('span');
         text.className = 'auto-explore-status-text';
-        text.textContent = `Step ${this.currentStep}/4: ${this.currentLabel} (${elapsed}s)`;
+        text.textContent = label;
         this.statusPillEl.appendChild(text);
 
         const cancelBtn = document.createElement('button');
@@ -520,10 +544,12 @@ export class AutoExploreController {
         const canvasMemory = readAgentCanvasMemory(canvasMgr).text;
         const writtenCards = [];
         const canvasTools = createCanvasToolHandlers(canvasMgr, {
+            getDatasetName: this.getDatasetName,
             onCardWritten: (card) => {
                 if (card) writtenCards.push(card);
             }
         });
+        const signal = this.abortController.signal;
 
         const userQuery = focus
             ? `Auto-explore the dataset with focus on: ${focus}. Run targeted SQL/statistical checks, then write concise AGENT text notes (create_canvas_text_card) and at least 2 distinct Vega-Lite chart cards (create_canvas_vega_card) onto the Canvas.`
@@ -545,23 +571,27 @@ export class AutoExploreController {
                 duckdbEngine: this.getDuckDBEngine?.() || cfg.duckdbEngine,
                 canvasTools,
                 canvasMemory,
-                abortSignal: this.abortController.signal,
+                abortSignal: signal,
                 onProgress: ({ step, toolNames }) => {
-                    if (toolNames?.includes('create_canvas_')) {
+                    const hasCanvasTool = Array.isArray(toolNames)
+                        ? toolNames.some(n => String(n).includes('create_canvas_'))
+                        : String(toolNames || '').includes('create_canvas_');
+                    const displayTools = Array.isArray(toolNames) ? toolNames.join(', ') : toolNames;
+                    if (hasCanvasTool) {
                         this.currentStep = 4;
                         this.currentLabel = 'Writing Canvas cards';
                     } else if (step <= 2) {
                         this.currentStep = 2;
-                        this.currentLabel = toolNames || 'Querying metrics';
+                        this.currentLabel = displayTools || 'Querying metrics';
                     } else {
                         this.currentStep = 3;
-                        this.currentLabel = toolNames || 'Synthesizing findings';
+                        this.currentLabel = displayTools || 'Synthesizing findings';
                     }
                     this.renderRunningPill();
                 }
             });
 
-            if (result?.aborted) {
+            if (!this.running || signal.aborted || result?.aborted) {
                 this.clearStatusPill();
                 this.showToast?.('Auto-explore cancelled');
                 return result;

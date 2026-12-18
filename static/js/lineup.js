@@ -22,7 +22,7 @@ function parseLineUpColDesc(desc) {
     if (atIdx !== -1) {
         raw = raw.slice(atIdx + 1);
     }
-    if (!raw || LINEUP_INTERNAL_COLS.has(raw) || raw.startsWith('_') || /^col\d+$/.test(raw)) {
+    if (!raw || LINEUP_INTERNAL_COLS.has(raw) || raw.startsWith('_')) {
         return null;
     }
     return raw;
@@ -289,6 +289,7 @@ export class LineUpManager {
         this.instance = null;
         this.resizeObserver = null;
         this.resizeTimeout = null;
+        this._lastAdjustedWidth = 0;
         this.undoStack = [];
     }
 
@@ -314,6 +315,17 @@ export class LineUpManager {
         return this.instance;
     }
 
+    _teardownInstance() {
+        if (this.instance) {
+            try {
+                this.instance.destroy();
+            } catch (e) { }
+            this.instance = null;
+        }
+        this.undoStack = [];
+        this._lastAdjustedWidth = 0;
+    }
+
     /**
      * Render or re-render LineUp with dataset
      */
@@ -322,7 +334,7 @@ export class LineUpManager {
         const dataset = data || this.getData();
         if (!dataset || dataset.length === 0) return;
 
-        this.destroy();
+        this._teardownInstance();
         this.root.innerHTML = '';
 
         try {
@@ -439,10 +451,15 @@ export class LineUpManager {
                         break;
                     }
                     case 'reset': {
+                        if (typeof ranking.clearFilters === 'function') ranking.clearFilters();
                         if (typeof ranking.clearSortCriteria === 'function') ranking.clearSortCriteria();
                         if (typeof ranking.clearGroupCriteria === 'function') ranking.clearGroupCriteria();
-                        ranking.children.forEach(c => {
-                            if (typeof c.setFilter === 'function') c.setFilter(null);
+                        const allCols = [
+                            ...(Array.isArray(ranking.children) ? ranking.children : []),
+                            ...(Array.isArray(ranking.flatColumns) ? ranking.flatColumns : [])
+                        ];
+                        allCols.forEach(c => {
+                            if (typeof c?.setFilter === 'function') c.setFilter(null);
                         });
                         break;
                     }
@@ -493,16 +510,33 @@ export class LineUpManager {
         const dataset = data || this.getData();
         if (!dataset || dataset.length === 0) return;
 
-        this.destroy();
+        this._teardownInstance();
         this.root.innerHTML = '';
+
+        let validDump = dump;
+        if (dump) {
+            const liveCols = new Set();
+            const sampleLimit = Math.min(dataset.length, 50);
+            for (let i = 0; i < sampleLimit; i++) {
+                const row = dataset[i];
+                if (row && typeof row === 'object') {
+                    for (const k of Object.keys(row)) liveCols.add(k);
+                }
+            }
+            const missingCols = extractLineupColumns({ dump }).filter(c => !liveCols.has(c));
+            if (missingCols.length > 0) {
+                console.warn('Skipping LineUp dump restore due to missing columns:', missingCols);
+                validDump = null;
+            }
+        }
 
         try {
             this.instance = LineUpJS.asLineUp(this.root, dataset);
-            if (dump) {
+            if (validDump) {
                 if (typeof this.instance.restore === 'function') {
-                    this.instance.restore(dump);
+                    this.instance.restore(validDump);
                 } else if (this.instance.data && typeof this.instance.data.restore === 'function') {
-                    this.instance.data.restore(dump);
+                    this.instance.data.restore(validDump);
                 }
             }
             this.update();
@@ -523,9 +557,9 @@ export class LineUpManager {
             const ranking = this.instance.data.getFirstRanking ? this.instance.data.getFirstRanking() : null;
             if (!ranking || !ranking.children) return;
 
-            // Find the side panel (config panel) width and position
+            // Find the side panel (config panel) width; 0 when hidden/collapsed
             const sidePanel = this.root.querySelector('.lu-side-panel') || this.root.querySelector('.lineup-side-panel');
-            const sidePanelWidth = (sidePanel && sidePanel.offsetWidth > 0) ? sidePanel.offsetWidth : 280;
+            const sidePanelWidth = (sidePanel && sidePanel.offsetWidth > 0) ? sidePanel.offsetWidth : 0;
             const containerWidth = this.root.clientWidth;
 
             // Space available for the table body: container width minus the config panel and buffer
@@ -533,6 +567,11 @@ export class LineUpManager {
             const targetAvailableWidth = containerWidth - sidePanelWidth - 128;
 
             if (targetAvailableWidth <= 150) return;
+
+            // Skip tiny/no-op resizes so user-dragged column widths aren't constantly reset
+            if (this._lastAdjustedWidth && Math.abs(targetAvailableWidth - this._lastAdjustedWidth) <= 4) {
+                return;
+            }
 
             const visibleColumns = ranking.children.filter(col => !col.isHidden || !col.isHidden());
             if (visibleColumns.length === 0) return;
@@ -555,16 +594,20 @@ export class LineUpManager {
                 const availableForContent = targetAvailableWidth - fixedWidth;
                 const calculatedWidth = Math.floor(availableForContent / resizableCols.length);
 
-                // Minimum readable width of 80px and hard maximum cap of 200px
-                const clampedWidth = Math.max(80, Math.min(calculatedWidth, 200));
+                // Minimum readable width of 80px and maximum cap of 420px
+                const clampedWidth = Math.max(80, Math.min(calculatedWidth, 420));
 
                 resizableCols.forEach(col => {
                     if (typeof col.setWidth === 'function') {
-                        col.setWidth(clampedWidth);
+                        const cur = typeof col.getWidth === 'function' ? col.getWidth() : null;
+                        if (cur === null || Math.abs(cur - clampedWidth) > 1) {
+                            col.setWidth(clampedWidth);
+                        }
                     }
                 });
             }
 
+            this._lastAdjustedWidth = targetAvailableWidth;
             this.update();
         } catch (e) {
             console.debug('LineUp width auto-scale info:', e);
@@ -584,6 +627,12 @@ export class LineUpManager {
             return { applied: 0, skippedColumns: [...new Set(skippedColumns)] };
         }
 
+        const prevState = this.dumpState();
+        if (prevState) {
+            this.undoStack.push(prevState);
+            if (this.undoStack.length > 30) this.undoStack.shift();
+        }
+
         const cols = [
             ...(Array.isArray(ranking.children) ? ranking.children : []),
             ...(Array.isArray(ranking.flatColumns) ? ranking.flatColumns : [])
@@ -593,41 +642,56 @@ export class LineUpManager {
         let applied = 0;
         const skipped = new Set();
 
-        for (const action of actions) {
-            if (!action || typeof action !== 'object') continue;
-            if (action.type === 'reset') {
-                if (typeof ranking.clearFilters === 'function') ranking.clearFilters();
-                if (typeof ranking.clearSortCriteria === 'function') ranking.clearSortCriteria();
-                else if (typeof ranking.setSortCriteria === 'function') ranking.setSortCriteria([]);
-                if (typeof ranking.clearGroupCriteria === 'function') ranking.clearGroupCriteria();
-                else if (typeof ranking.setGroupCriteria === 'function') ranking.setGroupCriteria([]);
-                for (const col of cols) {
-                    if (typeof col?.setFilter === 'function') col.setFilter(null);
+        const hasBatch = typeof ranking.startBatch === 'function' && typeof ranking.endBatch === 'function';
+        if (hasBatch) ranking.startBatch();
+
+        try {
+            for (const action of actions) {
+                if (!action || typeof action !== 'object') continue;
+                if (action.type === 'reset') {
+                    if (typeof ranking.clearFilters === 'function') ranking.clearFilters();
+                    if (typeof ranking.clearSortCriteria === 'function') ranking.clearSortCriteria();
+                    else if (typeof ranking.setSortCriteria === 'function') ranking.setSortCriteria([]);
+                    if (typeof ranking.clearGroupCriteria === 'function') ranking.clearGroupCriteria();
+                    else if (typeof ranking.setGroupCriteria === 'function') ranking.setGroupCriteria([]);
+                    for (const col of cols) {
+                        if (typeof col?.setFilter === 'function') col.setFilter(null);
+                    }
+                    applied++;
+                    continue;
                 }
-                applied++;
-                continue;
-            }
 
-            const colName = action.column;
-            const col = colName ? findCol(colName) : null;
-            if (!col) {
-                if (colName) skipped.add(colName);
-                continue;
-            }
+                const colName = action.column;
+                const col = colName ? findCol(colName) : null;
+                if (!col) {
+                    if (colName) skipped.add(colName);
+                    continue;
+                }
 
-            if (action.type === 'sort' && typeof col.sortByMe === 'function') {
-                col.sortByMe(action.ascending !== false);
-                applied++;
-            } else if (action.type === 'filter' && typeof col.setFilter === 'function') {
-                col.setFilter(action.filter ?? null);
-                applied++;
-            } else if (action.type === 'group' && typeof col.groupByMe === 'function') {
-                col.groupByMe();
-                applied++;
+                if (action.type === 'sort' && typeof col.sortByMe === 'function') {
+                    col.sortByMe(action.ascending !== false);
+                    applied++;
+                } else if (action.type === 'filter' && typeof col.setFilter === 'function') {
+                    col.setFilter(action.filter ?? null);
+                    applied++;
+                } else if (action.type === 'group' && typeof col.groupByMe === 'function') {
+                    col.groupByMe();
+                    applied++;
+                }
             }
+        } finally {
+            if (hasBatch) ranking.endBatch();
+            this.update();
         }
 
-        this.update();
+        if (applied > 0 && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('lineup:batch-applied', {
+                detail: { actions, canUndo: this.undoStack.length > 0 }
+            }));
+        } else if (applied === 0 && prevState) {
+            this.undoStack.pop();
+        }
+
         return { applied, skippedColumns: [...skipped] };
     }
 
@@ -646,11 +710,14 @@ export class LineUpManager {
      * Safely destroy instance
      */
     destroy() {
-        if (this.instance) {
-            try {
-                this.instance.destroy();
-            } catch (e) { }
-            this.instance = null;
+        if (this.resizeTimeout) {
+            clearTimeout(this.resizeTimeout);
+            this.resizeTimeout = null;
         }
+        if (this.resizeObserver) {
+            this.resizeObserver.disconnect();
+            this.resizeObserver = null;
+        }
+        this._teardownInstance();
     }
 }

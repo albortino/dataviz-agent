@@ -868,6 +868,7 @@ ${modeInstructions}`;
         }
 
         const isLastStep = (step === maxSteps - 1);
+        onProgress?.({ step: step + 1, toolNames: '', phase: 'thinking' });
 
         let msg;
         if (useServerProxy) {

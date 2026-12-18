@@ -9,7 +9,7 @@
  */
 
 import { formatVegaSpec } from './spec-formatter.js';
-import { getInitialViewColumns } from './data-transform.js';
+import { getInitialViewColumns, parseNumericValue } from './data-transform.js';
 import {
     fetchAiDiagram,
     bindSidebarToggle,
@@ -48,6 +48,123 @@ export const CHART_CONFIG = {
     range: { category: CHART_CATEGORICAL }
 };
 
+export const VEGA_THEMES = {
+    default: CHART_CONFIG,
+    editorial: {
+        background: '#FAF8F5',
+        font: 'Georgia, "Times New Roman", serif',
+        axis: {
+            labelFont: 'Inter, system-ui, sans-serif',
+            titleFont: 'Georgia, "Times New Roman", serif',
+            labelFontSize: 11,
+            titleFontSize: 12,
+            labelColor: '#44403C',
+            titleColor: '#1C1917',
+            gridColor: '#E7E5E4',
+            domainColor: '#A8A29E',
+            tickColor: '#A8A29E'
+        },
+        legend: {
+            labelFont: 'Inter, system-ui, sans-serif',
+            titleFont: 'Georgia, "Times New Roman", serif',
+            labelFontSize: 11,
+            titleFontSize: 11,
+            labelColor: '#44403C',
+            titleColor: '#1C1917'
+        },
+        title: { font: 'Georgia, "Times New Roman", serif', fontSize: 15, color: '#1C1917' },
+        view: { stroke: 'transparent' },
+        range: { category: ['#0F4C5C', '#E36414', '#9A031E', '#5F0F40', '#FB8B24', '#606C38', '#8D99AE'] }
+    },
+    minimal: {
+        background: '#FFFFFF',
+        font: 'Inter, system-ui, sans-serif',
+        axis: {
+            labelFont: 'Inter, system-ui, sans-serif',
+            titleFont: 'Inter, system-ui, sans-serif',
+            labelFontSize: 11,
+            titleFontSize: 11,
+            labelColor: '#64748B',
+            titleColor: '#334155',
+            grid: false,
+            domainColor: '#E2E8F0',
+            tickColor: '#E2E8F0'
+        },
+        legend: {
+            labelFont: 'Inter, system-ui, sans-serif',
+            titleFont: 'Inter, system-ui, sans-serif',
+            labelFontSize: 11,
+            titleFontSize: 11,
+            labelColor: '#475569',
+            titleColor: '#0F172A'
+        },
+        title: { font: 'Inter, system-ui, sans-serif', fontSize: 13, color: '#0F172A' },
+        view: { stroke: 'transparent' },
+        range: { category: CHART_CATEGORICAL }
+    },
+    dark: {
+        background: '#0F172A',
+        font: 'Inter, system-ui, sans-serif',
+        axis: {
+            labelFont: 'Inter, system-ui, sans-serif',
+            titleFont: 'Inter, system-ui, sans-serif',
+            labelFontSize: 11,
+            titleFontSize: 11,
+            labelColor: '#CBD5E1',
+            titleColor: '#F1F5F9',
+            gridColor: '#1E293B',
+            domainColor: '#475569',
+            tickColor: '#475569'
+        },
+        legend: {
+            labelFont: 'Inter, system-ui, sans-serif',
+            titleFont: 'Inter, system-ui, sans-serif',
+            labelFontSize: 11,
+            titleFontSize: 11,
+            labelColor: '#CBD5E1',
+            titleColor: '#F8FAFC'
+        },
+        title: { font: 'Inter, system-ui, sans-serif', fontSize: 13, color: '#F8FAFC' },
+        view: { stroke: '#334155' },
+        range: { category: ['#38BDF8', '#FB923C', '#34D399', '#F472B6', '#FACC15', '#A78BFA', '#94A3B8'] }
+    },
+    monochrome: {
+        background: '#FFFFFF',
+        font: 'Inter, system-ui, sans-serif',
+        axis: {
+            labelFont: 'Inter, system-ui, sans-serif',
+            titleFont: 'Inter, system-ui, sans-serif',
+            labelFontSize: 11,
+            titleFontSize: 11,
+            labelColor: '#334155',
+            titleColor: '#0F172A',
+            gridColor: '#E2E8F0',
+            domainColor: '#64748B',
+            tickColor: '#64748B'
+        },
+        legend: {
+            labelFont: 'Inter, system-ui, sans-serif',
+            titleFont: 'Inter, system-ui, sans-serif',
+            labelFontSize: 11,
+            titleFontSize: 11,
+            labelColor: '#334155',
+            titleColor: '#0F172A'
+        },
+        title: { font: 'Inter, system-ui, sans-serif', fontSize: 13, color: '#0F172A' },
+        view: { stroke: '#CBD5E1' },
+        range: { category: ['#0F172A', '#334155', '#64748B', '#94A3B8', '#CBD5E1', '#475569', '#1E293B'] }
+    },
+    tableau: {
+        background: '#FFFFFF',
+        font: 'Inter, system-ui, sans-serif',
+        axis: { ...CHART_CONFIG.axis },
+        legend: { ...CHART_CONFIG.legend },
+        title: { ...CHART_CONFIG.title },
+        view: { stroke: '#E2E8F0' },
+        range: { category: ['#4E79A7', '#F28E2B', '#E15759', '#76B7B2', '#59A14F', '#EDC948', '#B07AA1', '#FF9DA7', '#9C755F', '#BAB0AC'] }
+    }
+};
+
 export class VegaManager {
     constructor(options = {}) {
         this.getData = options.getData || (() => []);
@@ -56,6 +173,8 @@ export class VegaManager {
         this.zoomLevel = 1.0;
         this.isInternalUpdating = false;
         this.renderDebounceTimer = null;
+        this._renderSeq = 0;
+        this._abortController = null;
 
         // Container & Sidebars
         this.container = document.getElementById('vega-container');
@@ -79,6 +198,18 @@ export class VegaManager {
         this.yCol = document.getElementById('vega-y-col');
         this.colorCol = document.getElementById('vega-color-col');
         this.aggFunc = document.getElementById('vega-agg-func');
+        this.topNGroup = document.getElementById('vega-top-n-group');
+        this.topNSelect = document.getElementById('vega-top-n');
+        this.scaleModeSelect = document.getElementById('vega-scale-mode');
+        this.nullHandlingSelect = document.getElementById('vega-null-handling');
+        this.dateUnitGroup = document.getElementById('vega-date-unit-group');
+        this.dateUnitSelect = document.getElementById('vega-date-unit');
+        this.binsGroup = document.getElementById('vega-bins-group');
+        this.maxBinsSelect = document.getElementById('vega-max-bins');
+        this.numberFormatSelect = document.getElementById('vega-number-format');
+        this.highlightCatSelect = document.getElementById('vega-highlight-cat');
+        this.refLineSelect = document.getElementById('vega-ref-line');
+        this.refValueInput = document.getElementById('vega-ref-value');
         this.aiBtn = document.getElementById('vega-ai-btn');
         this.demoBtn = document.getElementById('vega-demo-btn');
 
@@ -91,6 +222,7 @@ export class VegaManager {
         this.markOpacityInput = document.getElementById('vega-mark-opacity');
         this.markOpacityVal = document.getElementById('vega-mark-opacity-val');
         this.markShapeSelect = document.getElementById('vega-mark-shape');
+        this.themeSelect = document.getElementById('vega-theme-select');
         this.labelsToggle = document.getElementById('vega-labels-toggle');
         this.tooltipToggle = document.getElementById('vega-tooltip-toggle');
         this.xScaleSelect = document.getElementById('vega-x-scale');
@@ -144,6 +276,65 @@ export class VegaManager {
         });
         this.bindEvents();
         this.updateColumnOptions();
+        this.updateControlVisibility();
+    }
+
+    /** Hide controls that have no effect on the active Vega chart preset. */
+    updateControlVisibility() {
+        const preset = this.presetSelect?.value || 'bar';
+        const isArc = preset === 'arc' || preset === 'pie' || preset === 'donut';
+        const isPoint = preset === 'point' || preset === 'circle';
+        const supportsFill = new Set(['bar', 'bar-horizontal', 'bar-stacked', 'bar-normalized', 'histogram', 'point', 'circle', 'arc', 'pie', 'donut']).has(preset);
+        const supportsLabels = !isArc && !new Set(['boxplot', 'heatmap', 'rect', 'rule']).has(preset);
+        const supportsTopN = !new Set(['histogram', 'boxplot', 'heatmap', 'rect', 'rule']).has(preset);
+
+        const setVisible = (el, show) => {
+            if (el) el.style.display = show ? '' : 'none';
+        };
+        setVisible(this.markFilledCheckbox?.closest('label'), supportsFill);
+        setVisible(this.markShapeSelect?.closest('.control-group'), isPoint);
+        setVisible(this.labelsToggle?.closest('label'), supportsLabels);
+        setVisible(document.getElementById('vega-axis-scales-group'), !isArc);
+        setVisible(this.topNGroup, supportsTopN);
+
+        const xVal = this.xCol?.value || '';
+        const yVal = this.yCol?.value || '';
+        const showDateUnit = this.inferType(xVal) === 'temporal'
+            || (preset === 'bar-horizontal' && this.inferType(yVal) === 'temporal');
+        setVisible(this.dateUnitGroup, showDateUnit);
+        setVisible(this.binsGroup, preset === 'histogram');
+        setVisible(this.refValueInput, (this.refLineSelect?.value || 'none') === 'custom');
+
+        if (this.highlightCatSelect) {
+            const catCol = this.colorCol?.value
+                || (isArc ? (xVal || yVal) : (preset === 'bar-horizontal' ? (xVal || yVal) : xVal));
+            const prevVal = this.highlightCatSelect.value || '';
+            const uniqueVals = [];
+            if (catCol) {
+                const seen = new Set();
+                const rows = this.getData() || [];
+                for (let i = 0; i < rows.length && uniqueVals.length < 50; i++) {
+                    const raw = rows[i]?.[catCol];
+                    if (raw === null || raw === undefined) continue;
+                    const s = String(raw);
+                    if (s.trim() === '' || seen.has(s)) continue;
+                    seen.add(s);
+                    uniqueVals.push(s);
+                }
+            }
+            this.highlightCatSelect.innerHTML = '';
+            const noneOpt = document.createElement('option');
+            noneOpt.value = '';
+            noneOpt.textContent = 'None';
+            this.highlightCatSelect.appendChild(noneOpt);
+            uniqueVals.forEach(v => {
+                const opt = document.createElement('option');
+                opt.value = v;
+                opt.textContent = v;
+                this.highlightCatSelect.appendChild(opt);
+            });
+            this.highlightCatSelect.value = uniqueVals.includes(prevVal) ? prevVal : '';
+        }
     }
 
     initCodeMirror() {
@@ -225,15 +416,42 @@ export class VegaManager {
         }
 
         // Control Changes trigger Spec Regeneration
-        const controlInputs = [this.presetSelect, this.chartTitleInput, this.xCol, this.yCol, this.colorCol, this.aggFunc];
+        const controlInputs = [this.presetSelect, this.chartTitleInput, this.xCol, this.yCol, this.colorCol, this.aggFunc, this.topNSelect];
         controlInputs.forEach(input => {
             if (input) {
                 input.addEventListener('change', () => {
                     if (this.isInternalUpdating) return;
+                    if (input === this.presetSelect || input === this.xCol || input === this.yCol || input === this.colorCol) {
+                        this.updateControlVisibility();
+                    }
                     this.generateFromControls();
                 });
             }
         });
+        [this.scaleModeSelect, this.nullHandlingSelect, this.dateUnitSelect, this.maxBinsSelect, this.numberFormatSelect, this.highlightCatSelect].forEach(sel => {
+            if (sel) {
+                sel.addEventListener('change', () => {
+                    if (!this.isInternalUpdating) this.generateFromControls();
+                });
+            }
+        });
+        if (this.refLineSelect) {
+            this.refLineSelect.addEventListener('change', () => {
+                if (this.isInternalUpdating) return;
+                this.updateControlVisibility();
+                this.generateFromControls();
+            });
+        }
+        if (this.refValueInput) {
+            this.refValueInput.addEventListener('input', () => {
+                if (this.isInternalUpdating) return;
+                clearTimeout(this.renderDebounceTimer);
+                this.renderDebounceTimer = setTimeout(() => this.generateFromControls(), 250);
+            });
+            this.refValueInput.addEventListener('change', () => {
+                if (!this.isInternalUpdating) this.generateFromControls();
+            });
+        }
         if (this.chartTitleInput) {
             this.chartTitleInput.addEventListener('input', () => {
                 if (this.isInternalUpdating) return;
@@ -294,6 +512,11 @@ export class VegaManager {
         if (this.markShapeSelect) {
             this.markShapeSelect.addEventListener('change', () => {
                 if (!this.isInternalUpdating) this.generateFromControls();
+            });
+        }
+        if (this.themeSelect) {
+            this.themeSelect.addEventListener('change', () => {
+                if (!this.isInternalUpdating) this.renderChart();
             });
         }
         if (this.labelsToggle) {
@@ -396,6 +619,11 @@ export class VegaManager {
         if (this.exportJsonBtn) this.exportJsonBtn.addEventListener('click', () => this.exportJson());
         if (this.copyJsonBtn) this.copyJsonBtn.addEventListener('click', () => this.copyJson());
 
+        // Abort previous global listeners if bindEvents is called again
+        this._abortController?.abort();
+        this._abortController = new AbortController();
+        const { signal } = this._abortController;
+
         // Keyboard Shortcut: Ctrl/Cmd + B collapses left spec sidebar
         window.addEventListener('keydown', (e) => {
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b' && !this.container?.classList.contains('hidden')) {
@@ -403,7 +631,7 @@ export class VegaManager {
                 const isCollapsed = this.sidebar?.classList.contains('collapsed');
                 this.toggleLeftSidebar(!isCollapsed);
             }
-        });
+        }, { signal });
 
         // Window resize re-renders chart if autofit is enabled
         window.addEventListener('resize', () => {
@@ -411,7 +639,23 @@ export class VegaManager {
                 clearTimeout(this.renderDebounceTimer);
                 this.renderDebounceTimer = setTimeout(() => this.renderChart(), 200);
             }
-        });
+        }, { signal });
+    }
+
+    teardown() {
+        this._abortController?.abort();
+        this._abortController = null;
+        clearTimeout(this.renderDebounceTimer);
+        this.renderDebounceTimer = null;
+        this._renderSeq++;
+        if (this.vegaView?.finalize) {
+            try { this.vegaView.finalize(); } catch (_) {}
+        }
+        this.vegaView = null;
+    }
+
+    destroy() {
+        this.teardown();
     }
 
     initCollapseState() {
@@ -451,16 +695,16 @@ export class VegaManager {
 
     updateColumnOptions() {
         const data = this.getData() || [];
-        if (!data || data.length === 0) return;
-
-        const columns = Object.keys(data[0] || {});
-        const initialCols = getInitialViewColumns(data);
+        const hasData = data.length > 0;
+        const columns = hasData ? Object.keys(data[0] || {}) : [];
+        const initialCols = hasData ? getInitialViewColumns(data) : { categoricalCol: '', numericCol: '' };
         populateColumnSelects([
             { select: this.xCol, defaultVal: initialCols.categoricalCol },
             { select: this.yCol, defaultVal: initialCols.numericCol },
             { select: this.colorCol, includeNone: true },
             { select: this.facetColSelect, includeNone: true }
         ], columns);
+        this.updateControlVisibility();
     }
 
     loadSensibleDefaults() {
@@ -488,16 +732,36 @@ export class VegaManager {
     inferType(colName) {
         if (!colName) return 'nominal';
         const data = this.getData() || [];
-        for (let i = 0; i < Math.min(20, data.length); i++) {
+        const limit = Math.min(50, data.length);
+        let sawValue = false;
+        let allNumeric = true;
+        let allTemporal = true;
+
+        for (let i = 0; i < limit; i++) {
             const val = data[i][colName];
             if (val === null || val === undefined || val === '') continue;
-            if (typeof val === 'number') return 'quantitative';
+            sawValue = true;
+            if (typeof val === 'number') {
+                if (!Number.isFinite(val)) allNumeric = false;
+                allTemporal = false;
+                continue;
+            }
             if (typeof val === 'boolean') return 'nominal';
             if (typeof val === 'string') {
-                if (!isNaN(Number(val)) && val.trim() !== '') return 'quantitative';
-                if (/^\d{4}-\d{2}-\d{2}/.test(val)) return 'temporal';
+                const trimmed = val.trim();
+                if (!trimmed) continue;
+                // Leading-zero codes (e.g. ZIP codes, IDs like "00123") stay nominal
+                if (/^[+-]?0\d+$/.test(trimmed)) return 'nominal';
+                if (parseNumericValue(trimmed) === null) allNumeric = false;
+                if (!/^\d{4}-\d{2}-\d{2}/.test(trimmed)) allTemporal = false;
+                if (!allNumeric && !allTemporal) return 'nominal';
+            } else {
+                return 'nominal';
             }
         }
+        if (!sawValue) return 'nominal';
+        if (allNumeric) return 'quantitative';
+        if (allTemporal) return 'temporal';
         return 'nominal';
     }
 
@@ -505,12 +769,28 @@ export class VegaManager {
      * Translates active controls into a Vega-Lite v5 specification using non-destructive patching.
      */
     generateFromControls() {
-        const mark = this.presetSelect?.value || 'bar';
+        const preset = this.presetSelect?.value || 'bar';
+        const isArc = preset === 'arc' || preset === 'pie' || preset === 'donut';
+        const isHorizontalBar = preset === 'bar-horizontal';
+        const isStackedBar = preset === 'bar-stacked';
+        const isNormalizedBar = preset === 'bar-normalized';
+        const isHistogram = preset === 'histogram';
+        const isHeatmap = preset === 'heatmap';
+        const markType = isArc
+            ? 'arc'
+            : (isHorizontalBar || isStackedBar || isNormalizedBar || isHistogram)
+                ? 'bar'
+                : isHeatmap
+                    ? 'rect'
+                    : preset;
+
         const title = this.chartTitleInput?.value?.trim() || '';
         const xField = this.xCol?.value || '';
         const yField = this.yCol?.value || '';
         const colorField = this.colorCol?.value || '';
         const agg = this.aggFunc?.value || 'none';
+        const topNRaw = this.topNSelect?.value || 'all';
+        const topNLimit = topNRaw === 'all' ? 0 : (parseInt(topNRaw, 10) || 0);
 
         // Config options
         const isAutofit = this.autofitCheckbox ? this.autofitCheckbox.checked : true;
@@ -530,6 +810,26 @@ export class VegaManager {
         const domainMin = parseFloat(this.domainMinInput?.value);
         const domainMax = parseFloat(this.domainMaxInput?.value);
         const facetCol = this.facetColSelect?.value || '';
+        const scaleMode = this.scaleModeSelect?.value || 'abs';
+        const nullMode = this.nullHandlingSelect?.value || 'hide';
+        const dateUnit = this.dateUnitSelect?.value || 'none';
+        const maxBinsRaw = this.maxBinsSelect?.value || 'auto';
+        const numberFormat = this.numberFormatSelect?.value || 'auto';
+        const highlightCat = this.highlightCatSelect?.value || '';
+        const refLine = this.refLineSelect?.value || 'none';
+        const refVal = parseFloat(this.refValueInput?.value);
+
+        const applyDomainBounds = (scaleObj) => {
+            const hasMin = !isNaN(domainMin);
+            const hasMax = !isNaN(domainMax);
+            if (hasMin && hasMax && domainMax > domainMin) {
+                scaleObj.domain = [domainMin, domainMax];
+            } else if (hasMin) {
+                scaleObj.domainMin = domainMin;
+            } else if (hasMax) {
+                scaleObj.domainMax = domainMax;
+            }
+        };
 
         // Surgical patch: try reading existing spec to preserve custom transforms/unmapped properties
         let spec = {};
@@ -546,61 +846,173 @@ export class VegaManager {
         if (title) {
             spec.title = title;
             spec.description = title;
-        } else if (spec.title && !title) {
+        } else {
             delete spec.title;
+            delete spec.description;
         }
 
-        // Dimensions
+        // Dimensions (attached to unitSpec when faceted for VL v5 compliance)
+        const targetDims = {};
         if (isAutofit) {
-            spec.width = "container";
-            spec.height = 360;
-            spec.autosize = { type: "pad", contains: "padding" };
+            targetDims.width = "container";
+            targetDims.height = 360;
         } else {
-            if (customW && customW >= 100) spec.width = customW;
-            if (customH && customH >= 100) spec.height = customH;
-            spec.autosize = { type: "pad", contains: "padding" };
+            if (customW && customW >= 100) targetDims.width = customW;
+            if (customH && customH >= 100) targetDims.height = customH;
         }
+        spec.autosize = { type: "pad", contains: "padding" };
 
-        // Faceting
-        if (facetCol) {
-            spec.facet = { field: facetCol, type: this.inferType(facetCol), columns: 2 };
-        } else {
-            delete spec.facet;
-        }
-
-        // Mark definition
+        // Mark definition (only apply filled to marks that support fill)
+        const FILLABLE_MARKS = new Set(['bar', 'point', 'circle', 'square', 'arc']);
         const markDef = {
-            type: mark,
-            filled: isFilled,
+            type: markType,
             opacity: isNaN(opacityVal) ? 0.85 : opacityVal
         };
-        if (mark === 'arc') {
-            markDef.innerRadius = 30;
+        if (FILLABLE_MARKS.has(markType)) {
+            markDef.filled = isFilled;
         }
-        if (mark === 'point' || mark === 'circle') {
+        if (isArc) {
+            markDef.innerRadius = preset === 'pie' ? 0 : 30;
+        }
+        if (markType === 'point' || markType === 'circle') {
             markDef.shape = shapeVal;
         }
 
+        // Helper to apply aggregation consistently (count works on any type)
+        const applyAgg = (encObj, fieldType) => {
+            if (agg === 'count') {
+                encObj.aggregate = 'count';
+                encObj.type = 'quantitative';
+                return 'count';
+            }
+            if (agg !== 'none' && fieldType === 'quantitative') {
+                encObj.aggregate = agg;
+                return agg;
+            }
+            return null;
+        };
+
         // Encodings
         const encoding = {};
+        let appliedMetricField = null;
+        let appliedMetricAgg = null;
+        let appliedMetricType = null;
 
-        if (mark === 'arc') {
-            const thetaEnc = { field: yField || xField, type: 'quantitative' };
-            if (agg !== 'none') thetaEnc.aggregate = agg;
+        if (isArc) {
+            const thetaField = yField || xField;
+            const thetaType = this.inferType(thetaField);
+            const colorKey = colorField || xField || yField;
+            const thetaEnc = thetaField ? { field: thetaField, type: thetaType } : { aggregate: 'count', type: 'quantitative' };
+
+            if (agg === 'count' || (thetaField && thetaType !== 'quantitative' && agg === 'none')) {
+                thetaEnc.aggregate = 'count';
+                thetaEnc.type = 'quantitative';
+                appliedMetricAgg = 'count';
+            } else if (thetaField && agg !== 'none' && thetaType === 'quantitative') {
+                thetaEnc.aggregate = agg;
+                appliedMetricAgg = agg;
+            }
             encoding.theta = thetaEnc;
-            if (xField || yField) encoding.color = { field: xField || yField, type: 'nominal' };
-        } else if (mark === 'boxplot') {
+            appliedMetricField = thetaField;
+            appliedMetricType = thetaEnc.type;
+
+            if (colorKey) {
+                const colorEnc = { field: colorKey, type: 'nominal' };
+                if (sortOrder !== 'default') colorEnc.sort = sortOrder;
+                encoding.color = colorEnc;
+            }
+
+            if (showTooltips) {
+                const tooltipFields = [];
+                if (colorKey) tooltipFields.push({ field: colorKey, type: this.inferType(colorKey) });
+                if (thetaField && (thetaField !== colorKey || appliedMetricAgg)) {
+                    const tipTheta = { field: thetaField, type: thetaEnc.type };
+                    if (appliedMetricAgg) tipTheta.aggregate = appliedMetricAgg;
+                    tooltipFields.push(tipTheta);
+                }
+                if (tooltipFields.length > 0) encoding.tooltip = tooltipFields;
+            }
+        } else if (isHistogram) {
+            const binField = xField || yField;
+            if (binField) {
+                const binCfg = maxBinsRaw !== 'auto' ? { maxbins: Number(maxBinsRaw) } : true;
+                const xEnc = { field: binField, bin: binCfg, type: 'quantitative' };
+                if (xTitle) xEnc.title = xTitle;
+                encoding.x = xEnc;
+            }
+            const yEnc = { aggregate: 'count', type: 'quantitative' };
+            if (yTitle) yEnc.title = yTitle;
+            const ySc = {};
+            if (yScale !== 'linear' && yScale !== 'default') ySc.type = yScale;
+            if (!startZero) ySc.zero = false;
+            applyDomainBounds(ySc);
+            if (Object.keys(ySc).length > 0) yEnc.scale = ySc;
+            encoding.y = yEnc;
+            appliedMetricField = binField;
+            appliedMetricAgg = 'count';
+            appliedMetricType = 'quantitative';
+        } else if (isHeatmap) {
+            if (xField) {
+                const xEnc = { field: xField, type: this.inferType(xField) };
+                if (xTitle) xEnc.title = xTitle;
+                if (sortOrder !== 'default') xEnc.sort = sortOrder;
+                encoding.x = xEnc;
+            }
+            if (yField) {
+                const yEnc = { field: yField, type: this.inferType(yField) };
+                if (yTitle) yEnc.title = yTitle;
+                encoding.y = yEnc;
+            }
+            const heatMetric = colorField || '';
+            const heatAgg = agg === 'none' ? (heatMetric ? 'mean' : 'count') : agg;
+            encoding.color = (heatAgg === 'count' || !heatMetric)
+                ? { aggregate: 'count', type: 'quantitative' }
+                : { field: heatMetric, aggregate: heatAgg, type: 'quantitative' };
+        } else if (markType === 'boxplot') {
             if (xField) encoding.x = { field: xField, type: this.inferType(xField) };
             if (yField) encoding.y = { field: yField, type: 'quantitative' };
+        } else if (isHorizontalBar) {
+            const catField = xField || yField;
+            const valField = (yField && yField !== xField) ? yField : '';
+            if (catField) {
+                const yEnc = { field: catField, type: this.inferType(catField) };
+                if (yTitle) yEnc.title = yTitle;
+                if (sortOrder !== 'default') yEnc.sort = sortOrder;
+                encoding.y = yEnc;
+            }
+            if (valField) {
+                const xType = this.inferType(valField);
+                const xEnc = { field: valField, type: xType };
+                appliedMetricAgg = applyAgg(xEnc, xType);
+                appliedMetricField = valField;
+                appliedMetricType = xEnc.type;
+                const xSc = {};
+                if (xScale !== 'linear' && xScale !== 'default') xSc.type = xScale;
+                if (!startZero && xEnc.type === 'quantitative') xSc.zero = false;
+                applyDomainBounds(xSc);
+                if (Object.keys(xSc).length > 0) xEnc.scale = xSc;
+                if (xTitle) xEnc.title = xTitle;
+                encoding.x = xEnc;
+            } else if (agg === 'count' && catField) {
+                encoding.x = { aggregate: 'count', type: 'quantitative' };
+                appliedMetricField = catField;
+                appliedMetricAgg = 'count';
+                appliedMetricType = 'quantitative';
+            }
         } else {
             if (xField) {
                 const xType = this.inferType(xField);
                 const xEnc = { field: xField, type: xType };
-                if (agg !== 'none' && xType === 'quantitative') xEnc.aggregate = agg;
+                const xAgg = applyAgg(xEnc, xType);
+                if (xAgg && !yField) {
+                    appliedMetricField = xField;
+                    appliedMetricAgg = xAgg;
+                    appliedMetricType = xEnc.type;
+                }
 
                 const xSc = {};
                 if (xScale !== 'linear' && xScale !== 'default') xSc.type = xScale;
-                if (!startZero && xType === 'quantitative') xSc.zero = false;
+                if (!startZero && xEnc.type === 'quantitative') xSc.zero = false;
                 if (Object.keys(xSc).length > 0) xEnc.scale = xSc;
 
                 if (xTitle) xEnc.title = xTitle;
@@ -611,14 +1023,20 @@ export class VegaManager {
             if (yField) {
                 const yType = this.inferType(yField);
                 const yEnc = { field: yField, type: yType };
-                if (agg !== 'none' && yType === 'quantitative') yEnc.aggregate = agg;
+                appliedMetricAgg = applyAgg(yEnc, yType);
+                appliedMetricField = yField;
+                appliedMetricType = yEnc.type;
+
+                if (isNormalizedBar) {
+                    yEnc.stack = 'normalize';
+                } else if (isStackedBar) {
+                    yEnc.stack = 'zero';
+                }
 
                 const ySc = {};
                 if (yScale !== 'linear' && yScale !== 'default') ySc.type = yScale;
-                if (!startZero && yType === 'quantitative') ySc.zero = false;
-                if (!isNaN(domainMin) && !isNaN(domainMax) && domainMax > domainMin) {
-                    ySc.domain = [domainMin, domainMax];
-                }
+                if (!startZero && yEnc.type === 'quantitative') ySc.zero = false;
+                applyDomainBounds(ySc);
                 if (Object.keys(ySc).length > 0) yEnc.scale = ySc;
 
                 if (yTitle) yEnc.title = yTitle;
@@ -626,55 +1044,418 @@ export class VegaManager {
             }
         }
 
-        if (colorField && mark !== 'arc') {
+        if (colorField && !isArc && !isHeatmap) {
             encoding.color = { field: colorField, type: this.inferType(colorField) };
         }
 
-        if (showTooltips && mark !== 'arc') {
-            const tooltipFields = [];
-            if (xField) tooltipFields.push({ field: xField, type: this.inferType(xField) });
-            if (yField && yField !== xField) {
-                const tipY = { field: yField, type: this.inferType(yField) };
-                if (agg !== 'none') tipY.aggregate = agg;
-                tooltipFields.push(tipY);
+        // Date granularity (Feature 2)
+        if (dateUnit !== 'none') {
+            if (encoding.x?.type === 'temporal') {
+                encoding.x.timeUnit = dateUnit;
+            } else if (encoding.y?.type === 'temporal') {
+                encoding.y.timeUnit = dateUnit;
             }
-            if (colorField && colorField !== xField && colorField !== yField) {
-                tooltipFields.push({ field: colorField, type: this.inferType(colorField) });
-            }
-            if (tooltipFields.length > 0) encoding.tooltip = tooltipFields;
         }
 
-        // Data Labels (Multi-layer compilation)
-        if (showLabels && mark !== 'arc' && (xField || yField)) {
-            const metricField = yField || xField;
+        // Vega-Lite v5 auto-transforms (strip prior auto-generated transforms for idempotency)
+        const AUTO_TRANSFORM_AS = new Set([
+            '__top_n_group',
+            '__null_cat',
+            '__null_val',
+            '__date_bucket',
+            '__agg_val',
+            '__pct_total',
+            '__pct_val',
+            '__base_val',
+            '__index_val'
+        ]);
+        const isAutoNullFilter = (t) =>
+            t && typeof t.filter === 'string' && t.filter.startsWith('isValid(datum[') && t.filter.includes('!== null');
+        const existingTransforms = Array.isArray(spec.transform)
+            ? spec.transform.filter(t => {
+                if (!t) return false;
+                if (t.as && AUTO_TRANSFORM_AS.has(t.as)) return false;
+                if (Array.isArray(t.aggregate) && t.aggregate.some(a => AUTO_TRANSFORM_AS.has(a?.as))) return false;
+                if (Array.isArray(t.joinaggregate) && t.joinaggregate.some(a => AUTO_TRANSFORM_AS.has(a?.as))) return false;
+                if (Array.isArray(t.window) && t.window.some(a => AUTO_TRANSFORM_AS.has(a?.as))) return false;
+                if (isAutoNullFilter(t)) return false;
+                return true;
+            })
+            : [];
+
+        const remapEncodingField = (fromField, toField, keepTitle = true) => {
+            if (!fromField || !toField || fromField === toField) return;
+            ['x', 'y', 'theta', 'color'].forEach(ch => {
+                if (encoding[ch] && encoding[ch].field === fromField) {
+                    encoding[ch].field = toField;
+                    if (keepTitle && !encoding[ch].title) encoding[ch].title = fromField;
+                }
+            });
+            if (appliedMetricField === fromField) appliedMetricField = toField;
+        };
+
+        // Null / empty handling (Feature 7)
+        const nullCatField = isArc
+            ? (colorField || xField || yField)
+            : isHorizontalBar
+                ? (xField || yField)
+                : xField;
+        const nullValField = isArc
+            ? (yField || xField)
+            : isHorizontalBar
+                ? ((yField && yField !== xField) ? yField : '')
+                : yField;
+        if (nullMode === 'hide') {
+            const fieldsToFilter = [...new Set([xField, yField].filter(Boolean))];
+            fieldsToFilter.forEach(f => {
+                const k = JSON.stringify(f);
+                existingTransforms.push({
+                    filter: `isValid(datum[${k}]) && datum[${k}] !== null && datum[${k}] !== ''`
+                });
+            });
+        } else if (nullMode === 'label' && nullCatField && this.inferType(nullCatField) !== 'quantitative') {
+            const k = JSON.stringify(nullCatField);
+            existingTransforms.push({
+                calculate: `isValid(datum[${k}]) && datum[${k}] !== null && toString(datum[${k}]) !== '' ? datum[${k}] : '(Empty)'`,
+                as: '__null_cat'
+            });
+            remapEncodingField(nullCatField, '__null_cat', true);
+        } else if (nullMode === 'zero' && nullValField && this.inferType(nullValField) === 'quantitative') {
+            const k = JSON.stringify(nullValField);
+            existingTransforms.push({
+                calculate: `isValid(datum[${k}]) && datum[${k}] !== null && datum[${k}] !== '' && isFinite(+datum[${k}]) ? +datum[${k}] : 0`,
+                as: '__null_val'
+            });
+            remapEncodingField(nullValField, '__null_val', true);
+        }
+
+        // Vega-Lite v5 Top-N bucketing (groups overflow categories into "Other")
+        const bucketCatField = isArc
+            ? (colorField || xField || yField)
+            : isHorizontalBar
+                ? (xField || yField)
+                : xField;
+        const bucketValField = isArc ? (yField || xField) : yField;
+        const canBucketTopN = topNLimit > 0 && bucketCatField && !isHistogram && !isHeatmap && markType !== 'boxplot' && markType !== 'rect' && markType !== 'rule' && this.inferType(bucketCatField) === 'nominal';
+        let activeBucketField = null;
+        if (canBucketTopN) {
+            const rows = this.getData() || [];
+            const sourceBucketField = (nullMode === 'label' && bucketCatField === nullCatField) ? '__null_cat' : bucketCatField;
+            const totals = new Map();
+            rows.forEach(r => {
+                const rawK = r[bucketCatField];
+                const isBlank = rawK === null || rawK === undefined || String(rawK).trim() === '';
+                if (isBlank && nullMode !== 'label') return;
+                const key = isBlank ? '(Empty)' : String(rawK);
+                const inc = (agg === 'count' || !bucketValField || this.inferType(bucketValField) !== 'quantitative')
+                    ? 1
+                    : (parseNumericValue(r[bucketValField]) ?? 0);
+                totals.set(key, (totals.get(key) || 0) + inc);
+            });
+            if (totals.size > topNLimit) {
+                const topNames = [...totals.entries()]
+                    .sort((a, b) => b[1] - a[1])
+                    .slice(0, topNLimit)
+                    .map(([k]) => k);
+                const safeExprList = JSON.stringify(topNames);
+                const safeFieldKey = JSON.stringify(sourceBucketField);
+                existingTransforms.push({
+                    calculate: `indexof(${safeExprList}, toString(datum[${safeFieldKey}])) >= 0 ? toString(datum[${safeFieldKey}]) : 'Other'`,
+                    as: '__top_n_group'
+                });
+                activeBucketField = sourceBucketField;
+            }
+        }
+        if (activeBucketField) {
+            if (isArc && encoding.color && encoding.color.field === activeBucketField) {
+                encoding.color.field = '__top_n_group';
+                if (!encoding.color.title) encoding.color.title = bucketCatField;
+            } else if (isHorizontalBar && encoding.y && encoding.y.field === activeBucketField) {
+                encoding.y.field = '__top_n_group';
+                if (!encoding.y.title) encoding.y.title = bucketCatField;
+            } else if (encoding.x && encoding.x.field === activeBucketField) {
+                encoding.x.field = '__top_n_group';
+                if (!encoding.x.title) encoding.x.title = bucketCatField;
+            }
+        }
+
+        // Scale mode: Percent-of-Total / Index=100 (Feature 1)
+        const metricChannel = isArc ? 'theta' : (isHorizontalBar ? 'x' : 'y');
+        const metricEnc = encoding[metricChannel];
+        let appliedScalePct = false;
+        let appliedScaleIndex = false;
+        if (scaleMode !== 'abs' && !isHistogram && !isHeatmap && markType !== 'boxplot' && metricEnc && metricEnc.type === 'quantitative') {
+            const origTitle = metricEnc.title || appliedMetricField || (appliedMetricAgg === 'count' ? 'Count' : 'Value');
+            if (scaleMode === 'pct') {
+                if ((isStackedBar || isNormalizedBar) && !isArc) {
+                    metricEnc.stack = 'normalize';
+                    appliedScalePct = true;
+                } else {
+                    const groupFields = [];
+                    if (!isArc) {
+                        const catEnc = isHorizontalBar ? encoding.y : encoding.x;
+                        if (catEnc?.field) {
+                            if (catEnc.timeUnit) {
+                                existingTransforms.push({ timeUnit: catEnc.timeUnit, field: catEnc.field, as: '__date_bucket' });
+                                catEnc.field = '__date_bucket';
+                                delete catEnc.timeUnit;
+                            }
+                            groupFields.push(catEnc.field);
+                        }
+                    }
+                    if (encoding.color?.field && !groupFields.includes(encoding.color.field)) {
+                        groupFields.push(encoding.color.field);
+                    }
+                    if (facetCol && !groupFields.includes(facetCol)) {
+                        groupFields.push(facetCol);
+                    }
+                    if (appliedMetricAgg) {
+                        existingTransforms.push({
+                            aggregate: [
+                                appliedMetricAgg === 'count'
+                                    ? { op: 'count', as: '__agg_val' }
+                                    : { op: appliedMetricAgg, field: appliedMetricField, as: '__agg_val' }
+                            ],
+                            groupby: groupFields
+                        });
+                        existingTransforms.push({ joinaggregate: [{ op: 'sum', field: '__agg_val', as: '__pct_total' }] });
+                        existingTransforms.push({ calculate: 'datum.__pct_total ? datum.__agg_val / datum.__pct_total : 0', as: '__pct_val' });
+                    } else if (appliedMetricField) {
+                        const mk = JSON.stringify(appliedMetricField);
+                        existingTransforms.push({ joinaggregate: [{ op: 'sum', field: appliedMetricField, as: '__pct_total' }] });
+                        existingTransforms.push({ calculate: `datum.__pct_total ? datum[${mk}] / datum.__pct_total : 0`, as: '__pct_val' });
+                    }
+                    metricEnc.field = '__pct_val';
+                    delete metricEnc.aggregate;
+                    if (!metricEnc.title) metricEnc.title = `${origTitle} (%)`;
+                    appliedMetricField = '__pct_val';
+                    appliedMetricAgg = null;
+                    appliedMetricType = 'quantitative';
+                    appliedScalePct = true;
+                }
+            } else if (scaleMode === 'index' && !isArc) {
+                const catEnc = isHorizontalBar ? encoding.y : encoding.x;
+                if (catEnc?.field) {
+                    if (catEnc.timeUnit) {
+                        existingTransforms.push({ timeUnit: catEnc.timeUnit, field: catEnc.field, as: '__date_bucket' });
+                        catEnc.field = '__date_bucket';
+                        delete catEnc.timeUnit;
+                    }
+                    const indexSortField = catEnc.field;
+                    const groupFields = [indexSortField];
+                    const winGroup = [];
+                    if (encoding.color?.field && !groupFields.includes(encoding.color.field)) {
+                        groupFields.push(encoding.color.field);
+                        winGroup.push(encoding.color.field);
+                    }
+                    if (facetCol && !groupFields.includes(facetCol)) {
+                        groupFields.push(facetCol);
+                        winGroup.push(facetCol);
+                    }
+                    if (appliedMetricAgg) {
+                        existingTransforms.push({
+                            aggregate: [
+                                appliedMetricAgg === 'count'
+                                    ? { op: 'count', as: '__agg_val' }
+                                    : { op: appliedMetricAgg, field: appliedMetricField, as: '__agg_val' }
+                            ],
+                            groupby: groupFields
+                        });
+                        const winObj = {
+                            window: [{ op: 'first_value', field: '__agg_val', as: '__base_val' }],
+                            sort: [{ field: indexSortField, order: 'ascending' }],
+                            frame: [null, null]
+                        };
+                        if (winGroup.length > 0) winObj.groupby = winGroup;
+                        existingTransforms.push(winObj);
+                        existingTransforms.push({ calculate: 'datum.__base_val ? (datum.__agg_val / datum.__base_val) * 100 : 100', as: '__index_val' });
+                    } else if (appliedMetricField) {
+                        const mk = JSON.stringify(appliedMetricField);
+                        const winObj = {
+                            window: [{ op: 'first_value', field: appliedMetricField, as: '__base_val' }],
+                            sort: [{ field: indexSortField, order: 'ascending' }],
+                            frame: [null, null]
+                        };
+                        if (winGroup.length > 0) winObj.groupby = winGroup;
+                        existingTransforms.push(winObj);
+                        existingTransforms.push({ calculate: `datum.__base_val ? (datum[${mk}] / datum.__base_val) * 100 : 100`, as: '__index_val' });
+                    }
+                    metricEnc.field = '__index_val';
+                    delete metricEnc.aggregate;
+                    if (!metricEnc.title) metricEnc.title = `${origTitle} (Index=100)`;
+                    appliedMetricField = '__index_val';
+                    appliedMetricAgg = null;
+                    appliedMetricType = 'quantitative';
+                    appliedScaleIndex = true;
+                }
+            }
+        }
+
+        if (existingTransforms.length > 0) {
+            spec.transform = existingTransforms;
+        } else {
+            delete spec.transform;
+        }
+
+        // Number format preset (Feature 6)
+        const effectiveFormat = numberFormat !== 'auto'
+            ? numberFormat
+            : (appliedScalePct ? '.1%' : (appliedScaleIndex ? ',.1f' : ''));
+        if (effectiveFormat && !isArc) {
+            const fmtAxisEnc = isHorizontalBar ? encoding.x : encoding.y;
+            if (fmtAxisEnc && fmtAxisEnc.type === 'quantitative') {
+                fmtAxisEnc.axis = { ...(fmtAxisEnc.axis || {}), format: effectiveFormat };
+            }
+        }
+
+        // Highlight one category (Feature 5)
+        if (highlightCat && !isHeatmap) {
+            const hlField = encoding.color?.field
+                || (isArc ? (colorField || xField || yField) : (isHorizontalBar ? encoding.y?.field : encoding.x?.field));
+            if (hlField) {
+                const safeHlField = JSON.stringify(hlField);
+                const safeHlVal = JSON.stringify(highlightCat);
+                encoding.color = {
+                    condition: {
+                        test: `toString(datum[${safeHlField}]) === ${safeHlVal}`,
+                        value: '#D55E00'
+                    },
+                    value: '#999999'
+                };
+            }
+        }
+
+        // Rebuild tooltips after transforms & formatting so fields/formats stay accurate
+        if (showTooltips && !isArc) {
+            const tooltipFields = [];
+            if (encoding.x?.field) {
+                const tipX = { field: encoding.x.field, type: encoding.x.type };
+                if (encoding.x.title) tipX.title = encoding.x.title;
+                if (encoding.x.aggregate) tipX.aggregate = encoding.x.aggregate;
+                if (encoding.x.bin) tipX.bin = encoding.x.bin;
+                if (encoding.x.timeUnit) tipX.timeUnit = encoding.x.timeUnit;
+                if (effectiveFormat && tipX.type === 'quantitative' && isHorizontalBar) tipX.format = effectiveFormat;
+                tooltipFields.push(tipX);
+            }
+            if (encoding.y?.field && encoding.y.field !== encoding.x?.field) {
+                const tipY = { field: encoding.y.field, type: encoding.y.type };
+                if (encoding.y.title) tipY.title = encoding.y.title;
+                if (encoding.y.aggregate) tipY.aggregate = encoding.y.aggregate;
+                if (encoding.y.timeUnit) tipY.timeUnit = encoding.y.timeUnit;
+                if (effectiveFormat && tipY.type === 'quantitative' && !isHorizontalBar) tipY.format = effectiveFormat;
+                tooltipFields.push(tipY);
+            } else if (!encoding.y?.field && encoding.y?.aggregate) {
+                const tipY = { aggregate: encoding.y.aggregate, type: 'quantitative' };
+                if (effectiveFormat) tipY.format = effectiveFormat;
+                tooltipFields.push(tipY);
+            }
+            if (encoding.color?.field && encoding.color.field !== encoding.x?.field && encoding.color.field !== encoding.y?.field) {
+                const tipC = { field: encoding.color.field, type: encoding.color.type };
+                if (encoding.color.title) tipC.title = encoding.color.title;
+                if (encoding.color.aggregate) tipC.aggregate = encoding.color.aggregate;
+                tooltipFields.push(tipC);
+            }
+            if (tooltipFields.length > 0) encoding.tooltip = tooltipFields;
+        } else if (showTooltips && isArc && Array.isArray(encoding.tooltip)) {
+            encoding.tooltip = encoding.tooltip.map(t => {
+                if (activeBucketField && t.field === activeBucketField) {
+                    return { ...t, field: '__top_n_group', title: t.title || bucketCatField };
+                }
+                if (appliedScalePct && t.type === 'quantitative') {
+                    return { ...t, field: '__pct_val', format: effectiveFormat || '.1%', aggregate: undefined };
+                }
+                if (effectiveFormat && t.type === 'quantitative') {
+                    return { ...t, format: effectiveFormat };
+                }
+                return t;
+            });
+        }
+
+        // Data Labels (Multi-layer compilation; skip arc/boxplot/heatmap)
+        const layers = [];
+        let unitSpec;
+        if (showLabels && !isArc && markType !== 'boxplot' && !isHeatmap && (xField || yField)) {
+            const metricField = appliedMetricField || yField || xField;
+            const metricType = appliedMetricType || this.inferType(metricField);
+            const escapedDatumKey = (appliedMetricAgg === 'count'
+                ? '__count'
+                : (appliedMetricAgg && metricField ? `${appliedMetricAgg}_${metricField}` : metricField)
+            ).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
             const textMark = {
                 type: 'text',
-                align: 'center',
-                baseline: 'bottom',
-                dy: -6,
+                align: isHorizontalBar ? 'left' : 'center',
+                baseline: isHorizontalBar ? 'middle' : 'bottom',
                 fontSize: 11
             };
+            if (isHorizontalBar) {
+                textMark.dx = { expr: `datum['${escapedDatumKey}'] < 0 ? -18 : 6` };
+            } else {
+                textMark.dy = { expr: `datum['${escapedDatumKey}'] < 0 ? 12 : -6` };
+            }
+
             const textEnc = {
                 x: encoding.x ? { ...encoding.x } : undefined,
                 y: encoding.y ? { ...encoding.y } : undefined,
-                text: { field: metricField, type: this.inferType(metricField) }
+                text: appliedMetricAgg === 'count'
+                    ? { aggregate: 'count', type: 'quantitative' }
+                    : { field: metricField, type: metricType }
             };
-            if (agg !== 'none' && textEnc.text.type === 'quantitative') {
-                textEnc.text.aggregate = agg;
+            if (appliedMetricAgg && appliedMetricAgg !== 'count') {
+                textEnc.text.aggregate = appliedMetricAgg;
+            }
+            if (effectiveFormat) {
+                textEnc.text.format = effectiveFormat;
+            }
+            // Keep label stacking aligned with stacked bar/area series
+            if (encoding.color && (isStackedBar || isNormalizedBar || markType === 'bar' || markType === 'area')) {
+                textEnc.color = { ...encoding.color };
             }
             delete textEnc.tooltip;
 
-            delete spec.mark;
-            delete spec.encoding;
-            spec.layer = [
-                { mark: markDef, encoding: encoding },
-                { mark: textMark, encoding: textEnc }
-            ];
+            layers.push({ mark: markDef, encoding: encoding });
+            layers.push({ mark: textMark, encoding: textEnc });
+        }
+
+        // Reference line layer (Feature 4)
+        if (refLine !== 'none' && !isArc && !isHeatmap && markType !== 'boxplot') {
+            const refAxis = isHorizontalBar ? 'x' : 'y';
+            let refEncoding = null;
+            if (refLine === 'custom' && !isNaN(refVal)) {
+                refEncoding = { [refAxis]: { datum: refVal } };
+            } else if ((refLine === 'mean' || refLine === 'median') && encoding[refAxis]?.field) {
+                refEncoding = { [refAxis]: { aggregate: refLine, field: encoding[refAxis].field } };
+            }
+            if (refEncoding) {
+                if (layers.length === 0) {
+                    layers.push({ mark: markDef, encoding: encoding });
+                }
+                layers.push({
+                    mark: { type: 'rule', strokeDash: [4, 4], color: '#64748B', size: 1.5 },
+                    encoding: refEncoding
+                });
+            }
+        }
+
+        unitSpec = layers.length > 0
+            ? { layer: layers }
+            : { mark: markDef, encoding: encoding };
+
+        // Vega-Lite v5 faceting requires mark/encoding/layer inside spec.spec
+        delete spec.mark;
+        delete spec.encoding;
+        delete spec.layer;
+        if (facetCol) {
+            delete spec.width;
+            delete spec.height;
+            spec.facet = { field: facetCol, type: this.inferType(facetCol), columns: 2 };
+            spec.spec = { ...targetDims, ...unitSpec };
         } else {
-            // Single layer
-            delete spec.layer;
-            spec.mark = markDef;
-            spec.encoding = encoding;
+            delete spec.facet;
+            delete spec.spec;
+            if (targetDims.width !== undefined) spec.width = targetDims.width;
+            if (targetDims.height !== undefined) spec.height = targetDims.height;
+            Object.assign(spec, unitSpec);
         }
 
         const formatted = formatVegaSpec(spec);
@@ -707,8 +1488,9 @@ export class VegaManager {
                 }
             }
 
-            // Inspect mark and encoding either at top-level or from first layer
-            const targetSpec = (Array.isArray(spec.layer) && spec.layer.length > 0) ? spec.layer[0] : spec;
+            // Inspect mark and encoding (unwrap spec.spec if faceted, then first layer if layered)
+            const innerSpec = spec.spec || spec;
+            const targetSpec = (Array.isArray(innerSpec.layer) && innerSpec.layer.length > 0) ? innerSpec.layer[0] : innerSpec;
             const markObj = typeof targetSpec.mark === 'string' ? { type: targetSpec.mark } : (targetSpec.mark || {});
             const markType = markObj.type;
 
@@ -729,7 +1511,7 @@ export class VegaManager {
             }
 
             // Data labels detection (second layer with mark.type === 'text')
-            const hasDataLabels = Array.isArray(spec.layer) && spec.layer.some(l => {
+            const hasDataLabels = Array.isArray(innerSpec.layer) && innerSpec.layer.some(l => {
                 const t = typeof l.mark === 'string' ? l.mark : l.mark?.type;
                 return t === 'text';
             });
@@ -744,11 +1526,11 @@ export class VegaManager {
                 this.chartTitleInput.value = '';
             }
 
-            // Encodings
+            // Encodings (clear omitted fields instead of leaving stale selections)
             const enc = targetSpec.encoding || {};
-            if (enc.x?.field && this.xCol) this.xCol.value = enc.x.field;
-            if (enc.y?.field && this.yCol) this.yCol.value = enc.y.field;
-            if (enc.color?.field && this.colorCol) this.colorCol.value = enc.color.field;
+            if (this.xCol) this.xCol.value = enc.x?.field || '';
+            if (this.yCol) this.yCol.value = enc.y?.field || '';
+            if (this.colorCol) this.colorCol.value = enc.color?.field || '';
 
             // Aggregation
             const agg = enc.y?.aggregate || enc.x?.aggregate || enc.theta?.aggregate;
@@ -759,24 +1541,42 @@ export class VegaManager {
                 this.aggFunc.value = 'none';
             }
 
-            // Scales & Axis
-            if (this.xScaleSelect) this.xScaleSelect.value = enc.x?.scale?.type || 'linear';
-            if (this.yScaleSelect) this.yScaleSelect.value = enc.y?.scale?.type || 'linear';
+            // Scales & Axis (avoid forcing 'linear' on nominal/temporal fields)
+            if (this.xScaleSelect) {
+                if (enc.x?.scale?.type) {
+                    this.xScaleSelect.value = enc.x.scale.type;
+                } else if (enc.x?.type === 'quantitative') {
+                    this.xScaleSelect.value = 'linear';
+                }
+            }
+            if (this.yScaleSelect) {
+                if (enc.y?.scale?.type) {
+                    this.yScaleSelect.value = enc.y.scale.type;
+                } else if (enc.y?.type === 'quantitative') {
+                    this.yScaleSelect.value = 'linear';
+                }
+            }
             if (this.zeroToggle) {
                 const zeroDisabled = enc.y?.scale?.zero === false || enc.x?.scale?.zero === false;
                 this.zeroToggle.checked = !zeroDisabled;
             }
             if (this.sortOrderSelect) {
-                this.sortOrderSelect.value = typeof enc.x?.sort === 'string' ? enc.x.sort : 'default';
+                const sortVal = typeof enc.x?.sort === 'string'
+                    ? enc.x.sort
+                    : (typeof enc.y?.sort === 'string' ? enc.y.sort : (typeof enc.color?.sort === 'string' ? enc.color.sort : 'default'));
+                this.sortOrderSelect.value = sortVal;
             }
             if (this.xTitleInput) this.xTitleInput.value = enc.x?.title || '';
             if (this.yTitleInput) this.yTitleInput.value = enc.y?.title || '';
-            if (this.domainMinInput && Array.isArray(enc.y?.scale?.domain)) {
-                this.domainMinInput.value = enc.y.scale.domain[0] ?? '';
-                if (this.domainMaxInput) this.domainMaxInput.value = enc.y.scale.domain[1] ?? '';
+            const boundScale = enc.y?.scale?.domain || enc.y?.scale?.domainMin !== undefined || enc.y?.scale?.domainMax !== undefined
+                ? enc.y.scale
+                : enc.x?.scale;
+            if (this.domainMinInput && Array.isArray(boundScale?.domain)) {
+                this.domainMinInput.value = boundScale.domain[0] ?? '';
+                if (this.domainMaxInput) this.domainMaxInput.value = boundScale.domain[1] ?? '';
             } else if (this.domainMinInput) {
-                this.domainMinInput.value = '';
-                if (this.domainMaxInput) this.domainMaxInput.value = '';
+                this.domainMinInput.value = boundScale?.domainMin ?? '';
+                if (this.domainMaxInput) this.domainMaxInput.value = boundScale?.domainMax ?? '';
             }
 
             // Tooltips
@@ -849,19 +1649,26 @@ export class VegaManager {
 
         runtimeSpec.autosize = { type: 'pad', contains: 'padding' };
 
-        // Impeccable chart language: applied only when spec omits it (append, don't overhaul)
-        runtimeSpec.background = runtimeSpec.background || CHART_CONFIG.background;
+        // Apply selected Vega theme tokens (append only when spec omits explicit overrides)
+        const themeKey = this.themeSelect?.value || 'default';
+        const activeTheme = VEGA_THEMES[themeKey] || CHART_CONFIG;
+        runtimeSpec.background = runtimeSpec.background || activeTheme.background;
         runtimeSpec.config = runtimeSpec.config || {};
-        if (!runtimeSpec.config.axis) runtimeSpec.config.axis = { ...CHART_CONFIG.axis };
-        if (!runtimeSpec.config.legend) runtimeSpec.config.legend = { ...CHART_CONFIG.legend };
-        if (!runtimeSpec.config.title) runtimeSpec.config.title = { ...CHART_CONFIG.title };
-        if (!runtimeSpec.config.range) runtimeSpec.config.range = { ...CHART_CONFIG.range };
-        if (!runtimeSpec.config.view) runtimeSpec.config.view = { stroke: '#E2E8F0' };
-        // Single-series bars default to primary blue unless author set a color
-        const _hasColor = runtimeSpec.encoding?.color || (runtimeSpec.layer || []).some(l => l.encoding?.color);
-        if (!_hasColor && !runtimeSpec.config.bar) runtimeSpec.config.bar = { fill: '#0072B2' };
-        if (!_hasColor && !runtimeSpec.config.point) runtimeSpec.config.point = { fill: '#0072B2' };
+        if (!runtimeSpec.config.axis) runtimeSpec.config.axis = { ...activeTheme.axis };
+        if (!runtimeSpec.config.legend) runtimeSpec.config.legend = { ...activeTheme.legend };
+        if (!runtimeSpec.config.title) runtimeSpec.config.title = { ...activeTheme.title };
+        if (!runtimeSpec.config.range) runtimeSpec.config.range = { ...activeTheme.range };
+        if (!runtimeSpec.config.view) runtimeSpec.config.view = { ...(activeTheme.view || { stroke: '#E2E8F0' }) };
+        // Single-series bars/points default to theme primary color unless author set a color or explicitly disabled fill
+        const _inner = runtimeSpec.spec || runtimeSpec;
+        const _firstMark = Array.isArray(_inner.layer) ? _inner.layer[0]?.mark : _inner.mark;
+        const _isUnfilled = typeof _firstMark === 'object' && _firstMark?.filled === false;
+        const _hasColor = _inner.encoding?.color || (_inner.layer || []).some(l => l.encoding?.color);
+        const _primaryFill = activeTheme.range?.category?.[0] || '#0072B2';
+        if (!_hasColor && !_isUnfilled && !runtimeSpec.config.bar) runtimeSpec.config.bar = { fill: _primaryFill };
+        if (!_hasColor && !_isUnfilled && !runtimeSpec.config.point) runtimeSpec.config.point = { fill: _primaryFill };
 
+        const seq = ++this._renderSeq;
         try {
             this.clearError();
             const res = await window.vegaEmbed(this.renderOutput, runtimeSpec, {
@@ -871,9 +1678,14 @@ export class VegaManager {
                 vega: window.vega,
                 vegaLite: window.vl || window.vegaLite
             });
+            if (seq !== this._renderSeq) {
+                res.view?.finalize?.();
+                return;
+            }
             this.vegaView = res.view;
             this.setZoom(this.zoomLevel);
         } catch (err) {
+            if (seq !== this._renderSeq) return;
             console.warn('VegaEmbed compilation error:', err);
             this.showError(`Vega Error: ${err.message || String(err)}`);
         }
@@ -927,7 +1739,7 @@ export class VegaManager {
     async generateWithAI(customPrompt = '') {
         const data = this.getData() || [];
         if (!data || data.length === 0) {
-            alert('Please load a dataset or demo data first.');
+            this.showError('Please load a dataset or demo data first.');
             return;
         }
 
@@ -951,12 +1763,12 @@ export class VegaManager {
                 if (specJson && (specJson.startsWith('{') || specJson.includes('"mark"'))) {
                     this.loadSpec(specJson);
                 } else {
-                    alert('AI did not return a valid Vega-Lite specification code block.');
+                    this.showError('AI did not return a valid Vega-Lite specification code block.');
                 }
             });
         } catch (err) {
             console.error('Vega AI error:', err);
-            alert(`AI generation failed: ${err.message}`);
+            this.showError(`AI generation failed: ${err.message}`);
             if (err?.code === 'LLM_AUTH_ERROR') {
                 this.onAuthError?.(err);
             }
@@ -1032,6 +1844,8 @@ export class VegaManager {
             isFilled: this.markFilledCheckbox ? this.markFilledCheckbox.checked : true,
             opacity: this.markOpacityInput?.value || '0.85',
             shape: this.markShapeSelect?.value || 'circle',
+            theme: this.themeSelect?.value || 'default',
+            topN: this.topNSelect?.value || 'all',
             showLabels: this.labelsToggle ? this.labelsToggle.checked : false,
             showTooltips: this.tooltipToggle ? this.tooltipToggle.checked : true,
             xScale: this.xScaleSelect?.value || 'linear',
@@ -1042,7 +1856,15 @@ export class VegaManager {
             yTitle: this.yTitleInput?.value || '',
             domainMin: this.domainMinInput?.value || '',
             domainMax: this.domainMaxInput?.value || '',
-            facetCol: this.facetColSelect?.value || ''
+            facetCol: this.facetColSelect?.value || '',
+            scaleMode: this.scaleModeSelect?.value || 'abs',
+            nullHandling: this.nullHandlingSelect?.value || 'hide',
+            dateUnit: this.dateUnitSelect?.value || 'none',
+            maxBins: this.maxBinsSelect?.value || 'auto',
+            numberFormat: this.numberFormatSelect?.value || 'auto',
+            highlightCat: this.highlightCatSelect?.value || '',
+            refLine: this.refLineSelect?.value || 'none',
+            refValue: this.refValueInput?.value || ''
         };
     }
 
@@ -1060,11 +1882,9 @@ export class VegaManager {
         if (state.leftCollapsed !== undefined) this.toggleLeftSidebar(state.leftCollapsed);
         if (state.rightCollapsed !== undefined) this.toggleRightSidebar(state.rightCollapsed);
 
-        // Restore Config options
+        // Restore Config options (keep custom W/H editable so focus/input auto-unchecks autofit)
         if (state.isAutofit !== undefined && this.autofitCheckbox) {
             this.autofitCheckbox.checked = state.isAutofit;
-            if (this.customWidthInput) this.customWidthInput.disabled = state.isAutofit;
-            if (this.customHeightInput) this.customHeightInput.disabled = state.isAutofit;
         }
         if (state.customWidth && this.customWidthInput) this.customWidthInput.value = state.customWidth;
         if (state.customHeight && this.customHeightInput) this.customHeightInput.value = state.customHeight;
@@ -1074,6 +1894,8 @@ export class VegaManager {
             if (this.markOpacityVal) this.markOpacityVal.textContent = state.opacity;
         }
         if (state.shape && this.markShapeSelect) this.markShapeSelect.value = state.shape;
+        if (state.theme && this.themeSelect) this.themeSelect.value = state.theme;
+        if (state.topN && this.topNSelect) this.topNSelect.value = state.topN;
         if (state.showLabels !== undefined && this.labelsToggle) this.labelsToggle.checked = state.showLabels;
         if (state.showTooltips !== undefined && this.tooltipToggle) this.tooltipToggle.checked = state.showTooltips;
         if (state.xScale && this.xScaleSelect) this.xScaleSelect.value = state.xScale;
@@ -1085,7 +1907,18 @@ export class VegaManager {
         if (state.domainMin !== undefined && this.domainMinInput) this.domainMinInput.value = state.domainMin;
         if (state.domainMax !== undefined && this.domainMaxInput) this.domainMaxInput.value = state.domainMax;
         if (state.facetCol && this.facetColSelect) this.facetColSelect.value = state.facetCol;
+        if (state.scaleMode && this.scaleModeSelect) this.scaleModeSelect.value = state.scaleMode;
+        if (state.nullHandling && this.nullHandlingSelect) this.nullHandlingSelect.value = state.nullHandling;
+        if (state.dateUnit && this.dateUnitSelect) this.dateUnitSelect.value = state.dateUnit;
+        if (state.maxBins && this.maxBinsSelect) this.maxBinsSelect.value = state.maxBins;
+        if (state.numberFormat && this.numberFormatSelect) this.numberFormatSelect.value = state.numberFormat;
+        if (state.refLine && this.refLineSelect) this.refLineSelect.value = state.refLine;
+        if (state.refValue !== undefined && this.refValueInput) this.refValueInput.value = state.refValue;
 
+        this.updateControlVisibility();
+        if (state.highlightCat !== undefined && this.highlightCatSelect) {
+            this.highlightCatSelect.value = state.highlightCat;
+        }
         if (state.spec) {
             this.setSpecText(state.spec);
             this.renderChart();

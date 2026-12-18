@@ -507,3 +507,27 @@ export const excelWorkbookToCsvFile = (workbook, sheetName, originalFileName = '
     return new File([csvText], csvFileName, { type: 'text/csv' });
 };
 
+/**
+ * Returns true for string identifiers with leading zeros (e.g. "00123", "01").
+ */
+export const isLeadingZeroId = (value) =>
+    typeof value === 'string' && /^0\d+$/.test(value.trim());
+
+/**
+ * Returns true if a column has at least one non-empty sampled value and every
+ * sampled non-empty value is a Number (excluding leading-zero string IDs).
+ */
+export const isNumericColumn = (rows = [], col, sampleLimit = 50) => {
+    let seen = 0;
+    for (const row of rows) {
+        const val = row?.[col];
+        if (val === null || val === undefined) continue;
+        if (typeof val === 'string' && !val.trim()) continue;
+        if (isLeadingZeroId(val)) return false;
+        if (detectType(val) !== 'Number') return false;
+        seen++;
+        if (seen >= sampleLimit) break;
+    }
+    return seen > 0;
+};
+

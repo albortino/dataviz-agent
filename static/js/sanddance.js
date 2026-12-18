@@ -49,6 +49,38 @@ export class SandDanceManager {
         this.resizeTimeout = null;
         this.hasRenderedData = false;
         this.lastDataLength = 0;
+        this._lastRenderData = null;
+        this._lastSourceDataRef = null;
+        this._disaggregateCapped = false;
+        this._onWindowMouseMove = null;
+        this._clickTimer = null;
+    }
+
+    isColNumeric(data, colName, maxSamples = 50) {
+        if (!colName || !data || data.length === 0) return false;
+        let seen = 0;
+        for (let r = 0; r < data.length && seen < maxSamples; r++) {
+            const v = data[r][colName];
+            if (v !== null && v !== undefined && v !== '') {
+                seen++;
+                if (detectType(v) === 'Number') return true;
+                return false;
+            }
+        }
+        return false;
+    }
+
+    detectColumnType(data, colName, maxSamples = 50) {
+        if (!colName || !data || data.length === 0) return null;
+        let checked = 0;
+        for (let r = 0; r < data.length && checked < maxSamples; r++) {
+            const v = data[r][colName];
+            if (v !== null && v !== undefined && v !== '') {
+                checked++;
+                return detectType(v);
+            }
+        }
+        return null;
     }
 
     init() {
@@ -211,7 +243,44 @@ export class SandDanceManager {
         if (!this.viewer || !this.hasRenderedData || !this.container || this.container.classList.contains('hidden')) {
             return;
         }
-        this.render();
+        // Prefer lightweight presenter resize before falling back to re-rendering cached data.
+        if (this.viewer.presenter && typeof this.viewer.presenter.resize === 'function') {
+            try {
+                const { width, height } = this.getViewportSize();
+                this.viewer.presenter.resize(width, height);
+                return;
+            } catch (e) {
+                console.warn('SandDance presenter.resize failed, falling back to cached render:', e);
+            }
+        }
+        if (this._lastRenderData && this._lastRenderData.length > 0) {
+            this.render(true);
+        }
+    }
+
+    getViewportSize() {
+        const wrapper = this.canvasWrapper || document.getElementById('sanddance-canvas-wrapper');
+        const wrapperRect = wrapper ? wrapper.getBoundingClientRect() : { width: 0, height: 0 };
+        const containerRect = this.container ? this.container.getBoundingClientRect() : { width: 0, height: 0 };
+        const isCollapsed = this.toolbar && this.toolbar.classList.contains('collapsed');
+        const toolbarWidth = isCollapsed ? 0 : 270;
+
+        const availWidth = Math.floor(
+            (wrapper && wrapper.clientWidth > 0 ? wrapper.clientWidth : 0) ||
+            wrapperRect.width ||
+            (containerRect.width > toolbarWidth ? containerRect.width - toolbarWidth : 0) ||
+            (window.innerWidth > toolbarWidth + 60 ? window.innerWidth - toolbarWidth - 60 : 600)
+        );
+        const availHeight = Math.floor(
+            (wrapper && wrapper.clientHeight > 0 ? wrapper.clientHeight : 0) ||
+            wrapperRect.height ||
+            (containerRect.height > 100 ? containerRect.height - 100 : 0) ||
+            Math.max(window.innerHeight - 210, 400)
+        );
+        return {
+            width: Math.max(availWidth, 300),
+            height: Math.max(availHeight, 300)
+        };
     }
 
     initViewer() {
@@ -331,7 +400,7 @@ export class SandDanceManager {
                 clientY = rootRect.top + p.position[1];
             }
 
-            if (clientX === undefined || clientX === 0) {
+            if (clientX === undefined || clientX === null) {
                 clientX = this.currentMouseX || 20;
                 clientY = this.currentMouseY || 20;
             }
@@ -396,6 +465,14 @@ export class SandDanceManager {
         }
         this.hasRenderedData = false;
         this.lastDataLength = 0;
+        this._lastRenderData = null;
+        this._lastSourceDataRef = null;
+        this._disaggregateCapped = false;
+        const gpuBadge = document.getElementById('sanddance-gpu-indicator');
+        if (gpuBadge) {
+            gpuBadge.classList.add('hidden');
+            gpuBadge.innerHTML = '';
+        }
         if (this.chartSelect) this.chartSelect.value = 'stacks';
         if (this.totalStyleSelect) this.totalStyleSelect.value = '';
         [this.xSelect, this.ySelect, this.colorSelect, this.sortSelect, this.facetSelect, this.disaggregateCol].forEach(el => {
@@ -421,6 +498,8 @@ export class SandDanceManager {
         if (chartType === 'treemap') {
             this.xLabel.textContent = 'Group By (Category)';
             this.yLabel.textContent = 'Size By (Measure)';
+            if (this.xSelect) this.xSelect.disabled = false;
+            if (this.ySelect) this.ySelect.disabled = false;
             if (this.chartHint) {
                 this.chartHint.style.display = 'block';
                 this.chartHint.textContent = 'Treemap tiles are grouped by Category and sized by Measure.';
@@ -428,6 +507,8 @@ export class SandDanceManager {
         } else if (chartType === 'strips') {
             this.xLabel.textContent = 'X Axis (Unused for Strips)';
             this.yLabel.textContent = 'Size By (Measure)';
+            if (this.xSelect) this.xSelect.disabled = true;
+            if (this.ySelect) this.ySelect.disabled = false;
             if (this.chartHint) {
                 this.chartHint.style.display = 'block';
                 this.chartHint.textContent = 'Strips packs units into a continuous ribbon. Use Color By or Facet By for grouping.';
@@ -435,6 +516,8 @@ export class SandDanceManager {
         } else if (chartType === 'grid') {
             this.xLabel.textContent = 'X Axis (Unused for Grid)';
             this.yLabel.textContent = 'Y Axis (Unused for Grid)';
+            if (this.xSelect) this.xSelect.disabled = true;
+            if (this.ySelect) this.ySelect.disabled = true;
             if (this.chartHint) {
                 this.chartHint.style.display = 'block';
                 this.chartHint.textContent = 'Grid organizes all units into a regular matrix. Use Color By or Sort By.';
@@ -442,12 +525,16 @@ export class SandDanceManager {
         } else if (chartType === 'stacks') {
             this.xLabel.textContent = 'Category (X Axis)';
             this.yLabel.textContent = 'Measure (Y Axis)';
+            if (this.xSelect) this.xSelect.disabled = false;
+            if (this.ySelect) this.ySelect.disabled = false;
             if (this.chartHint) {
                 this.chartHint.style.display = 'block';
                 this.chartHint.textContent = 'Stacks builds 3D columns of particles grouped by category and ordered by measure.';
             }
         } else if (chartType === 'barchart' || chartType === 'barchartV') {
             this.xLabel.textContent = 'Category (X Axis)';
+            if (this.xSelect) this.xSelect.disabled = false;
+            if (this.ySelect) this.ySelect.disabled = false;
             if (totalStyle.startsWith('sum')) {
                 this.yLabel.textContent = 'Measure to Sum (Y Axis)';
             } else {
@@ -455,6 +542,8 @@ export class SandDanceManager {
             }
             if (this.chartHint) this.chartHint.style.display = 'none';
         } else if (chartType === 'barchartH') {
+            if (this.xSelect) this.xSelect.disabled = false;
+            if (this.ySelect) this.ySelect.disabled = false;
             if (totalStyle.startsWith('sum')) {
                 this.xLabel.textContent = 'Measure to Sum (X Axis)';
             } else {
@@ -465,6 +554,8 @@ export class SandDanceManager {
         } else {
             this.xLabel.textContent = 'X Axis';
             this.yLabel.textContent = 'Y Axis';
+            if (this.xSelect) this.xSelect.disabled = false;
+            if (this.ySelect) this.ySelect.disabled = false;
             if (this.chartHint) this.chartHint.style.display = 'none';
         }
     }
@@ -476,20 +567,9 @@ export class SandDanceManager {
         const totalStyle = (this.totalStyleSelect && this.totalStyleSelect.value) || '';
 
         const initialCols = getInitialViewColumns(currentData);
-        const isColNumeric = (colName) => {
-            if (!colName) return false;
-            for (let r = 0; r < Math.min(currentData.length, 30); r++) {
-                const v = currentData[r][colName];
-                if (v !== null && v !== undefined && v !== '') {
-                    return detectType(v) === 'Number';
-                }
-            }
-            return false;
-        };
-
         const cols = Object.keys(currentData[0]).filter(c => !isInternalColumn(c));
-        const numericCols = cols.filter(c => isColNumeric(c));
-        const categoricalCols = cols.filter(c => !isColNumeric(c));
+        const numericCols = cols.filter(c => this.isColNumeric(currentData, c));
+        const categoricalCols = cols.filter(c => !this.isColNumeric(currentData, c));
 
         if (chartType === 'stacks') {
             if (this.xSelect && (!this.xSelect.value || initialCols.idColumns.includes(this.xSelect.value))) {
@@ -505,11 +585,11 @@ export class SandDanceManager {
             if (this.xSelect && !this.xSelect.value && categoricalCols.length > 0) {
                 this.xSelect.value = categoricalCols[0];
             }
-            if (this.ySelect && (!this.ySelect.value || !isColNumeric(this.ySelect.value)) && numericCols.length > 0) {
+            if (this.ySelect && (!this.ySelect.value || !this.isColNumeric(currentData, this.ySelect.value)) && numericCols.length > 0) {
                 this.ySelect.value = numericCols[0];
             }
         } else if (chartType === 'strips') {
-            if (this.ySelect && (!this.ySelect.value || !isColNumeric(this.ySelect.value)) && numericCols.length > 0) {
+            if (this.ySelect && (!this.ySelect.value || !this.isColNumeric(currentData, this.ySelect.value)) && numericCols.length > 0) {
                 this.ySelect.value = numericCols[0];
             }
             if (this.colorSelect && !this.colorSelect.value && categoricalCols.length > 0) {
@@ -517,7 +597,7 @@ export class SandDanceManager {
             }
         } else if (chartType.startsWith('bar') && totalStyle.startsWith('sum')) {
             const targetSelect = chartType === 'barchartH' ? this.xSelect : this.ySelect;
-            if (targetSelect && (!targetSelect.value || !isColNumeric(targetSelect.value)) && numericCols.length > 0) {
+            if (targetSelect && (!targetSelect.value || !this.isColNumeric(currentData, targetSelect.value)) && numericCols.length > 0) {
                 targetSelect.value = numericCols[0];
             }
         }
@@ -551,20 +631,29 @@ export class SandDanceManager {
         }
         if (!disaggCol) return currentData.map(r => ({ ...r }));
 
-        const maxTotalPoints = 2000000;
+        this._disaggregateCapped = false;
+        const maxTotalPoints = 250000;
         let totalCount = 0;
         let isCapped = false;
+        let skippedRows = 0;
         const unrolled = [];
 
         for (let i = 0; i < currentData.length; i++) {
             const row = currentData[i];
-            let rawVal = row[disaggCol];
-            let count = 1;
-            if (rawVal !== undefined && rawVal !== null) {
-                const parsed = parseInt(rawVal, 10);
-                if (!isNaN(parsed) && parsed > 0) {
-                    count = parsed;
-                }
+            const rawVal = row[disaggCol];
+            if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') {
+                skippedRows++;
+                continue;
+            }
+            const parsedNum = Number(String(rawVal).trim().replace(/,/g, ''));
+            if (!isFinite(parsedNum) || parsedNum <= 0) {
+                skippedRows++;
+                continue;
+            }
+            let count = Math.round(parsedNum);
+            if (count <= 0) {
+                skippedRows++;
+                continue;
             }
 
             if (totalCount + count > maxTotalPoints) {
@@ -581,12 +670,19 @@ export class SandDanceManager {
             if (isCapped) break;
         }
 
+        this._disaggregateCapped = isCapped;
         if (this.disaggregateInfo) {
+            const skippedNote = skippedRows > 0 ? ` (${skippedRows.toLocaleString()} non-positive/empty skipped)` : '';
             if (isCapped) {
-                this.disaggregateInfo.textContent = `Expanded to ${unrolled.length.toLocaleString()} points (capped at ${maxTotalPoints.toLocaleString()})`;
+                this.disaggregateInfo.textContent = `Expanded to ${unrolled.length.toLocaleString()} points (capped at ${maxTotalPoints.toLocaleString()})${skippedNote}`;
             } else {
-                this.disaggregateInfo.textContent = `Expanded to ${unrolled.length.toLocaleString()} individual points`;
+                this.disaggregateInfo.textContent = `Expanded to ${unrolled.length.toLocaleString()} individual points${skippedNote}`;
             }
+        }
+        const gpuBadge = document.getElementById('sanddance-gpu-indicator');
+        if (gpuBadge && isCapped) {
+            gpuBadge.classList.remove('hidden');
+            gpuBadge.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> Disaggregation capped at ${maxTotalPoints.toLocaleString()} points`;
         }
 
         return unrolled;
@@ -640,15 +736,7 @@ export class SandDanceManager {
             const currentDisagg = this.disaggregateCol.value;
             this.disaggregateCol.innerHTML = '';
 
-            const numericCols = columns.filter(col => {
-                for (let r = 0; r < Math.min(currentData.length, 50); r++) {
-                    const v = currentData[r][col];
-                    if (v !== null && v !== undefined && v !== '') {
-                        return detectType(v) === 'Number';
-                    }
-                }
-                return false;
-            });
+            const numericCols = columns.filter(col => this.isColNumeric(currentData, col));
 
             const colsToUse = numericCols.length > 0 ? numericCols : columns;
             colsToUse.forEach(col => {
@@ -667,21 +755,20 @@ export class SandDanceManager {
         }
     }
 
-    render() {
+    render(reuseCachedData = false) {
         const currentData = this.getData();
         if (!currentData || currentData.length === 0) return;
 
-        const renderData = this.getDisaggregatedData();
+        let renderData;
+        if (reuseCachedData && this._lastRenderData && this._lastSourceDataRef === currentData) {
+            renderData = this._lastRenderData;
+        } else {
+            renderData = this.getDisaggregatedData();
+            this._lastRenderData = renderData;
+            this._lastSourceDataRef = currentData;
+        }
         if (!renderData || renderData.length === 0) return;
 
-        if (this.viewer && this.lastDataLength !== renderData.length) {
-            try {
-                if (typeof this.viewer.finalize === 'function') {
-                    this.viewer.finalize();
-                }
-            } catch (e) { }
-            this.viewer = null;
-        }
         this.lastDataLength = renderData.length;
 
         const viewer = this.initViewer();
@@ -692,54 +779,22 @@ export class SandDanceManager {
 
         const colorColumn = this.colorSelect ? this.colorSelect.value : '';
         let scheme = undefined;
-        if (colorColumn && renderData[0] && renderData[0][colorColumn] !== undefined) {
-            const val = renderData[0][colorColumn];
-            const type = detectType(val);
-            scheme = (type === 'Number' || type === 'Date' || type === 'DateTime') ? 'viridis' : 'category10';
+        if (colorColumn) {
+            const type = this.detectColumnType(renderData, colorColumn, 50);
+            if (type) {
+                scheme = (type === 'Number' || type === 'Date' || type === 'DateTime') ? 'viridis' : 'category10';
+            }
         }
 
-        const wrapper = this.canvasWrapper || document.getElementById('sanddance-canvas-wrapper');
-        const wrapperRect = wrapper ? wrapper.getBoundingClientRect() : { width: 0, height: 0 };
-        const containerRect = this.container ? this.container.getBoundingClientRect() : { width: 0, height: 0 };
-
-        const isCollapsed = this.toolbar && this.toolbar.classList.contains('collapsed');
-        const toolbarWidth = isCollapsed ? 0 : 270;
-
-        const availWidth = Math.floor(
-            (wrapper && wrapper.clientWidth > 0 ? wrapper.clientWidth : 0) ||
-            wrapperRect.width ||
-            (containerRect.width > toolbarWidth ? containerRect.width - toolbarWidth : 0) ||
-            (window.innerWidth > toolbarWidth + 60 ? window.innerWidth - toolbarWidth - 60 : 600)
-        );
-
-        const availHeight = Math.floor(
-            (wrapper && wrapper.clientHeight > 0 ? wrapper.clientHeight : 0) ||
-            wrapperRect.height ||
-            (containerRect.height > 100 ? containerRect.height - 100 : 0) ||
-            Math.max(window.innerHeight - 210, 400)
-        );
-
-        const width = Math.max(availWidth, 300);
-        const height = Math.max(availHeight, 300);
+        const { width, height } = this.getViewportSize();
 
         const chartType = (this.chartSelect && this.chartSelect.value) || 'stacks';
         const xVal = (this.xSelect && this.xSelect.value) || undefined;
         const yVal = (this.ySelect && this.ySelect.value) || undefined;
         const totalStyle = (this.totalStyleSelect && this.totalStyleSelect.value) || undefined;
 
-        const isColNumeric = (colName) => {
-            if (!colName || !renderData || renderData.length === 0) return false;
-            for (let r = 0; r < Math.min(renderData.length, 50); r++) {
-                const v = renderData[r][colName];
-                if (v !== null && v !== undefined && v !== '') {
-                    return detectType(v) === 'Number';
-                }
-            }
-            return false;
-        };
-
-        const numericCols = Object.keys(renderData[0] || {}).filter(c => isColNumeric(c));
-        const categoricalCols = Object.keys(renderData[0] || {}).filter(c => !isColNumeric(c));
+        const numericCols = Object.keys(renderData[0] || {}).filter(c => this.isColNumeric(renderData, c));
+        const categoricalCols = Object.keys(renderData[0] || {}).filter(c => !this.isColNumeric(renderData, c));
 
         let sizeCol = undefined;
         let groupCol = undefined;
@@ -748,11 +803,11 @@ export class SandDanceManager {
 
         if (chartType === 'treemap') {
             groupCol = xVal || categoricalCols[0] || undefined;
-            sizeCol = isColNumeric(yVal) ? yVal : (numericCols[0] || undefined);
+            sizeCol = this.isColNumeric(renderData, yVal) ? yVal : (numericCols[0] || undefined);
             finalX = undefined;
             finalY = undefined;
         } else if (chartType === 'strips') {
-            sizeCol = isColNumeric(yVal) ? yVal : (numericCols[0] || undefined);
+            sizeCol = this.isColNumeric(renderData, yVal) ? yVal : (numericCols[0] || undefined);
             finalX = undefined;
             finalY = undefined;
         } else if (chartType === 'grid') {
@@ -762,13 +817,13 @@ export class SandDanceManager {
             finalX = xVal;
             finalY = undefined;
             if (totalStyle && totalStyle.startsWith('sum')) {
-                sizeCol = isColNumeric(yVal) ? yVal : (numericCols[0] || undefined);
+                sizeCol = this.isColNumeric(renderData, yVal) ? yVal : (numericCols[0] || undefined);
             }
         } else if (chartType === 'barchartH') {
             finalX = undefined;
             finalY = yVal;
             if (totalStyle && totalStyle.startsWith('sum')) {
-                sizeCol = isColNumeric(xVal) ? xVal : (numericCols[0] || undefined);
+                sizeCol = this.isColNumeric(renderData, xVal) ? xVal : (numericCols[0] || undefined);
             }
         }
 
@@ -808,7 +863,7 @@ export class SandDanceManager {
                 this.relocatePanel();
                 const elapsed = performance.now() - startTime;
                 const gpuBadge = document.getElementById('sanddance-gpu-indicator');
-                if (gpuBadge) {
+                if (gpuBadge && !this._disaggregateCapped) {
                     if (renderData.length >= 100000 && elapsed > 45) {
                         gpuBadge.classList.remove('hidden');
                         gpuBadge.innerHTML = `<i class="fa-solid fa-microchip"></i> High GPU Load (${Math.round(elapsed)}ms, ${renderData.length.toLocaleString()} points)`;
@@ -831,16 +886,17 @@ export class SandDanceManager {
     }
 
     bindEvents() {
-        const updateMouse = (e) => {
+        this._onWindowMouseMove = (e) => {
             if (e && e.clientX !== undefined) {
                 this.currentMouseX = e.clientX;
                 this.currentMouseY = e.clientY;
             }
         };
-        window.addEventListener('mousemove', updateMouse, { passive: true });
+        window.addEventListener('mousemove', this._onWindowMouseMove, { passive: true });
         if (this.root) {
             this.root.addEventListener('click', () => {
-                setTimeout(() => this.updateSelectionButtons(), 80);
+                clearTimeout(this._clickTimer);
+                this._clickTimer = setTimeout(() => this.updateSelectionButtons(), 80);
             });
         }
         [this.chartSelect, this.totalStyleSelect, this.xSelect, this.ySelect, this.colorSelect, this.sortSelect, this.facetSelect].forEach(el => {
@@ -902,17 +958,79 @@ export class SandDanceManager {
         if (this.exportBtn) {
             this.exportBtn.addEventListener('click', () => {
                 const canvas = this.root?.querySelector('canvas');
-                if (canvas) {
+                const warnExport = (msg) => {
+                    const gpuBadge = document.getElementById('sanddance-gpu-indicator');
+                    if (gpuBadge) {
+                        gpuBadge.classList.remove('hidden');
+                        gpuBadge.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> ${msg}`;
+                    } else {
+                        console.warn(msg);
+                    }
+                };
+                if (!canvas || canvas.width === 0 || canvas.height === 0) {
+                    warnExport('No chart canvas available to export.');
+                    return;
+                }
+                try {
+                    const dataUrl = canvas.toDataURL('image/png');
+                    if (!dataUrl || dataUrl === 'data:,') {
+                        warnExport('PNG export failed (empty image buffer).');
+                        return;
+                    }
+                    // WebGL buffers without preserveDrawingBuffer export fully transparent.
+                    const probe = document.createElement('canvas');
+                    probe.width = Math.min(canvas.width, 64);
+                    probe.height = Math.min(canvas.height, 64);
+                    const ctx = probe.getContext('2d');
+                    if (ctx) {
+                        ctx.drawImage(canvas, 0, 0, probe.width, probe.height);
+                        const pixels = ctx.getImageData(0, 0, probe.width, probe.height).data;
+                        let hasVisiblePixel = false;
+                        for (let i = 3; i < pixels.length; i += 4) {
+                            if (pixels[i] !== 0) {
+                                hasVisiblePixel = true;
+                                break;
+                            }
+                        }
+                        if (!hasVisiblePixel) {
+                            warnExport('Exported WebGL frame was blank (try re-rendering before export).');
+                            return;
+                        }
+                    }
+                    const chartType = (this.chartSelect?.value || 'chart').toLowerCase().replace(/[^a-z0-9]+/g, '-');
                     const link = document.createElement('a');
-                    link.download = 'sanddance-export.png';
-                    link.href = canvas.toDataURL('image/png');
+                    link.download = `sanddance-${chartType}.png`;
+                    link.href = dataUrl;
                     document.body.appendChild(link);
                     link.click();
                     document.body.removeChild(link);
-                } else {
-                    alert('No chart to export.');
+                } catch (err) {
+                    warnExport(`PNG export failed: ${err.message || err}`);
                 }
             });
+        }
+    }
+
+    destroy() {
+        if (this.mutationObserver) {
+            this.mutationObserver.disconnect();
+            this.mutationObserver = null;
+        }
+        if (this.resizeObserver) {
+            this.resizeObserver.disconnect();
+            this.resizeObserver = null;
+        }
+        if (this.resizeTimeout) {
+            clearTimeout(this.resizeTimeout);
+            this.resizeTimeout = null;
+        }
+        if (this._clickTimer) {
+            clearTimeout(this._clickTimer);
+            this._clickTimer = null;
+        }
+        if (this._onWindowMouseMove) {
+            window.removeEventListener('mousemove', this._onWindowMouseMove);
+            this._onWindowMouseMove = null;
         }
     }
 
@@ -934,9 +1052,9 @@ export class SandDanceManager {
     importState(state) {
         if (!state) return;
         this.updateOptions();
-        if (state.chart && this.chartSelect) this.chartSelect.value = state.chart;
-        if (state.x && this.xSelect) this.xSelect.value = state.x;
-        if (state.y && this.ySelect) this.ySelect.value = state.y;
+        if (state.chart !== undefined && this.chartSelect) this.chartSelect.value = state.chart;
+        if (state.x !== undefined && this.xSelect) this.xSelect.value = state.x;
+        if (state.y !== undefined && this.ySelect) this.ySelect.value = state.y;
         if (state.color !== undefined && this.colorSelect) this.colorSelect.value = state.color;
         if (state.sort !== undefined && this.sortSelect) this.sortSelect.value = state.sort;
         if (state.facet !== undefined && this.facetSelect) this.facetSelect.value = state.facet;
@@ -947,7 +1065,7 @@ export class SandDanceManager {
                 this.disaggregateContainer.classList.toggle('hidden', !state.disaggregate);
             }
         }
-        if (state.disaggregateCol && this.disaggregateCol) {
+        if (state.disaggregateCol !== undefined && this.disaggregateCol) {
             this.disaggregateCol.value = state.disaggregateCol;
         }
         if (state.tooltips !== undefined && this.tooltipCheck) {

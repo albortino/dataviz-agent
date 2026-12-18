@@ -20,9 +20,32 @@ def _despine(ax) -> None:
         ax.spines["bottom"].set_linewidth(0.8)
 
 
-def _base_grid(ax) -> None:
-    ax.yaxis.grid(True, color=TOKENS["grid_line"], linewidth=0.7, zorder=0)
-    ax.xaxis.grid(False)
+def _is_horizontal_bars(ax) -> bool:
+    """Detect horizontal bar charts from Rectangle patch geometry."""
+    try:
+        patches = [p for p in ax.patches if "rectangle" in type(p).__name__.lower()]
+        if len(patches) < 2:
+            return False
+        xs = [p.get_x() for p in patches]
+        ys = [p.get_y() for p in patches]
+        widths = [p.get_width() for p in patches]
+        heights = [p.get_height() for p in patches]
+        x_same = (max(xs) - min(xs)) < 1e-4
+        y_same = (max(ys) - min(ys)) < 1e-4
+        if x_same and not y_same:
+            return True
+        return (max(heights) - min(heights)) < 1e-4 and (max(widths) - min(widths)) >= 1e-4
+    except Exception:
+        return False
+
+
+def _base_grid(ax, is_horizontal: bool = False) -> None:
+    if is_horizontal:
+        ax.xaxis.grid(True, color=TOKENS["grid_line"], linewidth=0.7, zorder=0)
+        ax.yaxis.grid(False)
+    else:
+        ax.yaxis.grid(True, color=TOKENS["grid_line"], linewidth=0.7, zorder=0)
+        ax.xaxis.grid(False)
     ax.set_axisbelow(True)
     ax.tick_params(colors=TOKENS["text_muted"], labelsize=8.5)
     # Subtly style existing axis labels without clearing them
@@ -47,19 +70,19 @@ def apply_clean_layout(ax, title: str, subtitle: str = "",
     fig = ax.get_figure()
     fig.patch.set_facecolor(TOKENS["background"])
     ax.set_facecolor(TOKENS["background"])
-    _despine(ax)
-    _base_grid(ax)
     if xlabel is not None:
         ax.set_xlabel(xlabel)
     if ylabel is not None:
         ax.set_ylabel(ylabel)
-    if ax.get_xlabel():
-        ax.xaxis.label.set_color(TOKENS["text_muted"])
-        ax.xaxis.label.set_fontsize(9)
-    if ax.get_ylabel():
-        ax.yaxis.label.set_color(TOKENS["text_muted"])
-        ax.yaxis.label.set_fontsize(9)
-    ax.margins(x=0.15)
+    is_horiz = _is_horizontal_bars(ax)
+    _despine(ax)
+    _base_grid(ax, is_horizontal=is_horiz)
+    if is_horiz:
+        xmin, xmax = ax.get_xlim()
+        if xmin >= 0:
+            ax.set_xlim(0, xmax * 1.15 if xmax > 0 else xmax)
+    else:
+        ax.margins(x=0.15)
     # Clear any center/right titles to prevent double-title collisions
     ax.set_title("", loc="center")
     ax.set_title("", loc="right")
@@ -73,7 +96,7 @@ def apply_clean_layout(ax, title: str, subtitle: str = "",
         ax.set_title(title, loc="left", fontsize=13, fontweight="bold",
                      color=TOKENS["text_dark"], pad=18)
     if source:
-        fig.text(0.01, 0.0, f"Source: {source}", fontsize=8,
+        fig.text(0.01, 0.01, f"Source: {source}", fontsize=8,
                  color=TOKENS["text_muted"], ha="left")
 
 
@@ -105,16 +128,28 @@ def direct_label_last(ax) -> None:
     """Label each line at its last point; hides legend if it exists.
 
     Why: end-point labels remove eye travel between legend and lines.
-    Falls back silently if lines have no data.
+    Skips unlabeled/internal and axhline/axvline reference lines.
     """
     try:
+        labeled = 0
         for line in ax.get_lines():
+            label = line.get_label() or ""
+            if not label or label.startswith("_"):
+                continue
+            if line.get_transform() is not ax.transData:
+                continue
             x, y = line.get_xdata(), line.get_ydata()
             if len(x) == 0:
                 continue
-            ax.text(x[-1], y[-1], f" {line.get_label()}",
+            ax.text(x[-1], y[-1], f" {label}",
                     color=line.get_color(), fontsize=8.5, va="center",
-                    ha="left", clip_on=True)
+                    ha="left", clip_on=False)
+            labeled += 1
+        if labeled:
+            xmin, xmax = ax.get_xlim()
+            span = xmax - xmin
+            if span > 0:
+                ax.set_xlim(xmin, xmax + span * 0.12)
         leg = ax.get_legend()
         if leg is not None:
             leg.remove()
@@ -123,25 +158,37 @@ def direct_label_last(ax) -> None:
 
 
 def sort_bars(ax, axis: str = "x") -> None:
-    """Sort bar containers by value so rank order is explicit.
+    """Sort bar patches and paired tick labels by value so rank order is explicit.
 
-    Only affects axes with patches (bar charts). No-op otherwise.
+    Only affects axes with Rectangle patches (bar charts). No-op otherwise.
     """
     try:
-        patches = list(ax.patches)
+        patches = [p for p in ax.patches if "rectangle" in type(p).__name__.lower()]
         if not patches:
             return
         if axis == "x":
-            ticks, vals = list(ax.get_xticks()), [p.get_height() for p in patches]
-            order = sorted(range(len(vals)), key=lambda i: vals[i])
-            ax.set_xticks([ticks[i] for i in order if i < len(ticks)])
-            ax.set_xticklabels([t.get_text() for t in
-                                [ax.xaxis.get_ticklabels()[i]
-                                 for i in order if i < len(ax.xaxis.get_ticklabels())]])
+            centers = [p.get_x() + p.get_width() / 2 for p in patches]
+            raw_labels = [t.get_text() for t in ax.xaxis.get_ticklabels()]
+            pairs = [
+                (p, raw_labels[i] if i < len(raw_labels) else "")
+                for i, p in enumerate(patches)
+            ]
+            ordered = sorted(pairs, key=lambda pair: pair[0].get_height())
+            for i, (patch, _) in enumerate(ordered):
+                patch.set_x(centers[i] - patch.get_width() / 2)
+            ax.set_xticks(centers)
+            ax.set_xticklabels([label for _, label in ordered])
         else:
-            vals = [p.get_width() for p in patches]
-            order = sorted(range(len(vals)), key=lambda i: vals[i])
-            yticks = list(ax.get_yticks())
-            ax.set_yticks([yticks[i] for i in order if i < len(yticks)])
+            centers = [p.get_y() + p.get_height() / 2 for p in patches]
+            raw_labels = [t.get_text() for t in ax.yaxis.get_ticklabels()]
+            pairs = [
+                (p, raw_labels[i] if i < len(raw_labels) else "")
+                for i, p in enumerate(patches)
+            ]
+            ordered = sorted(pairs, key=lambda pair: pair[0].get_width())
+            for i, (patch, _) in enumerate(ordered):
+                patch.set_y(centers[i] - patch.get_height() / 2)
+            ax.set_yticks(centers)
+            ax.set_yticklabels([label for _, label in ordered])
     except Exception:
         pass

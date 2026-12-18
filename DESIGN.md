@@ -1,132 +1,83 @@
 # dataviz-agent — Design Guide
 
-> Reference this file before writing any UI code. When in doubt: subtract, don't add.
+Single source of truth for CSS values: [variables.css](file:///Users/matsschneider/Documents/Ideas/dataviz-agent/static/variables.css). Reference variable names here; do not hardcode hex values in specs or new component rules.
 
-## Aesthetic Identity
+## Surface & Theme Policy
 
-**Clean analytical tool.** Think: Tableau Public, Observable, Linear — not a consumer app.  
-Data is the hero. Chrome (UI around the data) must disappear.
+- **UI chrome:** Light/white only (`--c-canvas`, `--c-raised`, `--c-surface`). No dark-mode app shell.
+- **Chart canvases:** Okabe-Ito is the default data palette (`--chart-single`, `--chart-highlight`, plus `CHART_CATEGORICAL` in `studio-utils.js`). User-selectable chart themes (including dark chart canvases in Vega/Mermaid) are allowed inside the visualization frame.
 
-## Typography
+## Live Tokens (`static/variables.css`)
 
-| Role | Token | Value |
+| Category | Tokens | Usage |
 |---|---|---|
-| Body / UI | `--font-sans` | Inter → system-ui → -apple-system |
-| Code / values | `--font-mono` | SFMono-Regular → JetBrains Mono → Consolas |
-| Base size | `--fs-14` | 0.875rem |
-| Muted | `--fs-13` | 0.8125rem |
-| Labels/caps | `--fs-12` | 0.75rem |
+| Surfaces | `--c-canvas`, `--c-raised`, `--c-surface` | App bg, elevated sidebar bg, cards/inputs/menus |
+| Borders | `--c-border`, `--c-border-strong` | Hairline separators, active/focused borders |
+| Text | `--c-ink`, `--c-muted`, `--c-faint` | Primary text, secondary/icons, placeholders & disabled only |
+| Interactive | `--c-primary`, `--c-primary-hover`, `--c-primary-soft`, `--color-primary-glow`, `--color-secondary-hover` | Primary actions, active states, focus rings, soft icon/select tints |
+| Semantic | `--c-success` / `--c-success-bg` / `--color-success-border`, `--c-warn` / `--c-warn-bg` / `--color-warning-border`, `--c-danger` / `--c-danger-bg` / `--color-danger-border`, `--color-info-bg` / `--color-info-text` | Status chips, notices, validation, errors |
+| Chart badges | `--badge-vega-border`, `--badge-mermaid`, `--badge-mermaid-bg` | Currently defined studio badges only |
+| Chart defaults | `--chart-single`, `--chart-highlight` | Default single-series fill and highlight accent |
+| Typography | `--font-sans`, `--font-mono`, `--fs-12`, `--fs-13`, `--fs-14`, `--fs-16`, `--fs-20`, `--fw-med`, `--fw-semi` | UI and code text (`400` normal is un-tokenized) |
+| Spacing | `--s1`, `--s2`, `--s3`, `--s4` | `4 / 8 / 12 / 16px` layout rhythm |
+| Sizing | `--h-sm`, `--h-md`, `--pane-header-h`, `--header-h`, `--sidebar-width-sm`, `--sidebar-width-lg` | Utility buttons, standard controls, pane headers, top bar, sidebars |
+| Radii | `--r-sm`, `--r-md`, `--r-full` | Utility controls/tags, cards/inputs/menus, pills |
+| Elevation | `--shadow-sm`, `--shadow-pop` | Hover/dropdown lift, floating overlays/modals |
+| Motion | `--transition-fast`, `--transition-base`, `--ease-out-cubic` | Micro-interactions (`<=120ms`), panel/menu transitions (`<=180ms`) |
 
-Font weights: `--fw-reg` (400) for body, `--fw-med` (500) for labels/controls, `--fw-semi` (600) for headings and active states only.
+## Layout & Component Standards
 
-## Color Palette
+### Panel Headers (`Syntax | Controls | AI Copilot`)
+- Height: `--pane-header-h` (`42px`), sticky top, `--c-surface` background, `1px solid --c-border` bottom border.
+- Leading icon: `22×22px`, `--r-sm`, `--c-primary-soft` background, `--c-primary` icon.
+- Title: title-case, `--fs-13`, `--fw-semi`, `--c-ink` (not uppercase).
+- Action buttons: `26×26px` transparent ghost buttons (`--r-sm`); `--c-raised` + `--c-border` on hover.
 
-### Surface hierarchy (light only)
-| Token | Value | Usage |
-|---|---|---|
-| `--c-canvas` | `#f1f5f9` | App background |
-| `--c-raised` | `#f8fafc` | Slightly elevated (sidebar bg) |
-| `--c-surface` | `#ffffff` | Cards, dropdowns, inputs |
-| `--c-border` | `#e2e8f0` | Default borders |
-| `--c-border-strong` | `#cbd5e1` | Active/focused borders |
+### Form & Inspector Controls
+- Standard `<select>` / `<input>`: full sidebar width, `--c-surface`, `1px solid --c-border`, `--r-md`.
+- Primary **Chart Type** selector: tint **only** the `<select>` field (`--c-primary-soft` fill, `--badge-vega-border`-family blue border, `--fw-semi`, `36px` height). Do not wrap in a tinted outer box.
+- Hide controls that do not apply to the active chart preset instead of leaving dead switches visible.
+- Group secondary options inside `<details class="studio-config-details">` accordions separated by `1px solid --c-border` dividers.
 
-### Text
-| Token | Usage |
-|---|---|
-| `--c-ink` (#0f172a) | Primary text |
-| `--c-muted` (#475569) | Secondary text, icons, labels |
-| `--c-faint` (#94a3b8) | Placeholder, disabled, carets |
+### Buttons & Dropdowns
+- Default button: `--r-full`, `--h-md`, `--c-raised`, `--c-border-strong`; hover switches to `--c-surface` + `--shadow-sm`.
+- Primary button: `--c-primary` fill, white text; `--c-primary-hover` on hover.
+- Dropdown menus: `--c-surface`, `--r-md`, `--shadow-pop`, hover row highlight without transform.
 
-### Interactive
-| Token | Usage |
-|---|---|
-| `--c-primary` (#2563eb) | Primary action, active state, links |
-| `--c-primary-hover` (#1d4ed8) | Hover on primary |
-| `--c-primary-soft` (#eff6ff) | Soft background behind primary elements |
+### Notices, Loading & Empty States
+- Empty state: centered muted icon + single short instruction in `--c-muted`.
+- Truncation / data notice: non-blocking inline banner using `--c-warn-bg` / `--c-warn` / `--color-warning-border` (never silent data drops).
+- Errors: inline `--c-danger-bg` / `--c-danger` / `--color-danger-border` notice; avoid blocking `alert()` / `prompt()`.
+- Loading: skeleton shimmer (`linear-gradient`) is permitted for async chart/table placeholders only.
+- Stale Canvas cards: explicit warning badge when source columns or dataset changed.
 
-### Semantic
-| State | Foreground | Background |
-|---|---|---|
-| Success | `--c-success` (#15803d) | `--c-success-bg` (#f0fdf4) |
-| Warning | `--c-warn` (#92400e) | `--c-warn-bg` (#fffbeb) |
-| Danger | `--c-danger` (#b91c1c) | `--c-danger-bg` (#fef2f2) |
+### Insight Canvas
+- Background: `--c-canvas` with dot-grid pattern.
+- Cards, notes, and view-links: flat `--c-surface` with `1px solid --c-border` (`--r-md`); `--shadow-sm` only when selected/dragged.
+- Floating dock: `--c-surface` pill (`--r-full`) with `--shadow-pop`.
 
-### Chart palette (Okabe-Ito, colorblind-safe)
-```
-#0072B2  #D55E00  #009E73  #CC79A7  #56B4E9  #E69F00  #999999
-```
-Single-series default: `--chart-single` (#0072B2). Highlight: `--chart-highlight` (#D55E00).
+### Responsive & Resizable Panes
+- Left/right sidebars collapse automatically on narrow viewports (`< 900px`).
+- Resizable `.syntax-sidebar` panes default to `--sidebar-width-lg`, clamp between `200px` and `min(720px, 55vw)`, persist width in `localStorage`, and reset on double-click.
+- Never add fixed `min-width` values that force horizontal scroll on small viewports.
 
-## Spacing & Sizing
+### Z-Index Layer Scale
+1. Base canvas & chart content (`0–10`)
+2. Sticky pane headers (`3`)
+3. Syntax resize handle (`20`)
+4. Popovers & dropdown menus (`50–100`)
+5. Floating toasts (`200+`)
+6. Modals & backdrop overlays (`500+`)
 
-| Token | Value | Use |
-|---|---|---|
-| `--s1` | 4px | Tight gap (icon + label) |
-| `--s2` | 8px | Default gap within components |
-| `--s3` | 12px | Padding in compact elements |
-| `--s4` | 16px | Section padding |
-| `--s6` | 24px | Between sections |
-| `--h-sm` | 30px | Small controls (utility buttons) |
-| `--h-md` | 34px | Standard controls |
-| `--header-h` | 52px | Fixed header height |
-
-## Border Radius
-
-| Token | Value | Use |
-|---|---|---|
-| `--r-sm` | 6px | Utility buttons, tags |
-| `--r-md` | 8px | Dropdowns, cards |
-| `--r-full` | 9999px | Pills, main buttons |
-
-## Shadows
-
-- `--shadow-sm`: subtle lift for dropdowns, hover states
-- `--shadow-pop`: for modal/floating surfaces only
-- **No decorative shadows** on flat surfaces
-
-## Motion
-
-- `--transition-fast`: 120ms ease — micro-interactions (icon color change)
-- `--transition-base`: 180ms cubic-bezier(.4,0,.2,1) — layout transitions (dropdowns, expand)
-- **No bounce, no spring, no dramatic easing** — data tools feel precise, not playful
-
-## Component Conventions
-
-### Buttons
-- Default: pill shape (`--r-full`), `--c-raised` background, `--c-border-strong` border, `--h-md` height
-- Primary: `--c-primary` fill, white text, same pill shape
-- Hover: white background + `--shadow-sm` on secondary; `--c-primary-hover` on primary
-- **No gradients. No glows. No shadows on flat-state buttons.**
-
-### Dropdowns
-- Background: `--c-surface` with `--shadow-pop`
-- Items: transparent by default; `#eef3f9` on hover; no transform on hover
-- Icon boxes: 36×36px, `--c-canvas` background, `--r-md`
-- Animate: `dropdownFadeIn` — opacity + 6px translateY, 150ms
-
-### Sidebar
-- Width: `--sidebar-width-sm` (270px) / `--sidebar-width-md` (320px) / `--sidebar-width-lg` (340px)
-- Right drawer: `--drawer-width` (480px)
-- Background: `--c-raised`
-- Borders: 1px `--c-border` separators only
-
-### Badges (chart-type pills)
-Each chart type has its own named color set. Do not invent new badge colors — use the existing `--badge-*` tokens.
+### Accessibility
+- Use `--c-faint` strictly for placeholders, carets, and disabled states — never readable body or label text.
+- Interactive controls must expose a visible `:focus-visible` ring (`--c-primary` / `--color-primary-glow`).
+- Icon-only buttons require `title` and `aria-label`.
+- Avoid animations over `300ms` on non-modal UI; respect `prefers-reduced-motion`.
 
 ## Never Do
-
-- ❌ Gradients on UI elements (backgrounds, buttons, headers)
-- ❌ Emojis as icons — use Font Awesome or SVG
-- ❌ Speculative UI (save-as-template, share button, export presets) unless explicitly requested
-- ❌ Glass/blur effects (`--glass-blur: none` is intentional)
-- ❌ AI glow effects (`--ai-glow: none` is intentional)
-- ❌ Drop shadows on table rows or list items
-- ❌ Color outside the chart palette for data series
-- ❌ Animations > 300ms on non-modal elements
-- ❌ Min-width constraints that break narrow viewports
-
-## Design References
-
-When uncertain, ask: "Does this look like it belongs in **Tableau Public** or **Observable**?"  
-If it looks more like a marketing page, strip it back.
-
+- Decorative gradients on UI chrome (loading shimmer and canvas dot-grid excepted).
+- `backdrop-filter: blur(...)` on flat inline panes (allowed only on modal/overlay backdrops).
+- Emojis as UI icons (use Font Awesome or inline SVG).
+- Drop shadows on flat rows, cards, or toolbar buttons.
+- Speculative UI controls with no active behavior.

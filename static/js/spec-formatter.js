@@ -30,16 +30,17 @@ const VEGA_KEY_ORDER = [
  * Re-orders keys of an object to follow the canonical Vega-Lite specification structure.
  */
 function sortVegaKeys(obj) {
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return obj;
+    if (Array.isArray(obj)) return obj.map(sortVegaKeys);
+    if (!obj || typeof obj !== 'object') return obj;
     const sorted = {};
     const keys = Object.keys(obj);
 
     VEGA_KEY_ORDER.forEach(k => {
-        if (k in obj) sorted[k] = obj[k];
+        if (k in obj) sorted[k] = sortVegaKeys(obj[k]);
     });
 
     keys.forEach(k => {
-        if (!(k in sorted)) sorted[k] = obj[k];
+        if (!(k in sorted)) sorted[k] = sortVegaKeys(obj[k]);
     });
 
     return sorted;
@@ -55,9 +56,10 @@ function sortVegaKeys(obj) {
  */
 export function formatVegaSpec(input, options = {}) {
     if (!input) return '';
-    const printWidth = options.maxWidth || options.printWidth || 35;
+    const printWidth = options.maxWidth || options.printWidth || 60;
     const tabWidth = options.tabWidth || 2;
     let parsed = null;
+    let parseError = null;
     let rawStr = '';
 
     if (typeof input === 'object') {
@@ -68,12 +70,13 @@ export function formatVegaSpec(input, options = {}) {
         try {
             parsed = JSON.parse(rawStr);
         } catch (e) {
-            // Loose JSON
+            parseError = e;
         }
     }
 
     // Try Prettier standalone first
-    if (window.prettier && window.prettierPlugins) {
+    const hasPrettier = typeof window !== 'undefined' && window.prettier && window.prettierPlugins;
+    if (hasPrettier) {
         try {
             const plugins = Array.isArray(window.prettierPlugins)
                 ? window.prettierPlugins
@@ -94,7 +97,7 @@ export function formatVegaSpec(input, options = {}) {
                 tabWidth: tabWidth
             }).trim();
         } catch (err) {
-            // Fall through to fallback
+            if (parseError) throw parseError;
         }
     }
 
@@ -104,7 +107,7 @@ export function formatVegaSpec(input, options = {}) {
         return JSON.stringify(ordered, null, tabWidth);
     }
 
-    return rawStr;
+    throw parseError || new SyntaxError('Invalid JSON specification');
 }
 
 /**
@@ -113,11 +116,28 @@ export function formatVegaSpec(input, options = {}) {
  * @param {string} code - Raw Mermaid diagram text
  * @returns {string} Formatted Mermaid text
  */
+function endsWithUnquotedBrace(line) {
+    let inSingle = false;
+    let inDouble = false;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '\\') {
+            i++;
+            continue;
+        }
+        if (ch === '"' && !inSingle) inDouble = !inDouble;
+        else if (ch === "'" && !inDouble) inSingle = !inSingle;
+    }
+    return !inSingle && !inDouble && line.endsWith('{');
+}
+
 export function formatMermaidSyntax(code) {
     if (!code) return '';
     const lines = code.split('\n');
     let indent = 0;
     const formattedLines = [];
+    const blockOpenRe = /^(?:subgraph|rect|alt|opt|loop|par|critical|break)(?:\s|$)/;
+    const blockMidRe = /^(?:else|and|option)(?:\s|$)/;
 
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i].trim();
@@ -128,22 +148,22 @@ export function formatMermaidSyntax(code) {
             continue;
         }
 
-        if (line === 'end' || line.startsWith('}') || line.startsWith(']')) {
+        if (line.startsWith('%%')) {
+            formattedLines.push('  '.repeat(indent) + line);
+            continue;
+        }
+
+        const isClose = line === 'end' || line.startsWith('}') || line === ']';
+        const isMid = blockMidRe.test(line);
+
+        if (isClose || isMid) {
             indent = Math.max(0, indent - 1);
         }
 
         const prefix = '  '.repeat(indent);
         formattedLines.push(prefix + line);
 
-        if (
-            line.startsWith('subgraph') ||
-            line.startsWith('rect ') ||
-            line.endsWith('{') ||
-            line.startsWith('alt ') ||
-            line.startsWith('opt ') ||
-            line.startsWith('loop ') ||
-            line.startsWith('par ')
-        ) {
+        if (isMid || blockOpenRe.test(line) || endsWithUnquotedBrace(line)) {
             indent++;
         }
     }
@@ -171,9 +191,15 @@ export function formatSankeySyntax(code) {
             continue;
         }
 
-        const match = line.match(/^(.+?)\s*\[\s*([0-9.]+)\s*\]\s*(.+)$/);
+        if (line.startsWith('//')) {
+            formatted.push(line);
+            continue;
+        }
+
+        const match = line.match(/^(.+?)\s*\[\s*([0-9][0-9,.]*)\s*\]\s*(.+)$/);
         if (match) {
-            formatted.push(`${match[1].trim()} [${match[2].trim()}] ${match[3].trim()}`);
+            const target = match[3].trim().replace(/\s*(#[0-9a-fA-F]{3,8})$/, ' $1').trim();
+            formatted.push(`${match[1].trim()} [${match[2].trim()}] ${target}`);
         } else {
             formatted.push(line);
         }

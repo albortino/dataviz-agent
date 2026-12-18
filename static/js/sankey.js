@@ -27,10 +27,12 @@ export class SankeyManager {
         this.getData = options.getData || (() => []);
         this.customNodeColors = {};
         this.annotations = [];
+        this._annotationSeq = 1;
         this.selectedNode = null;
         this.graphData = { nodes: [], links: [] };
 
         // DOM Elements
+        this.canvasWrapper = document.getElementById('sankey-canvas-wrapper');
         this.sidebar = document.getElementById('sankey-sidebar');
         this.collapseBtn = document.getElementById('sankey-collapse-btn');
         this.formatBtn = document.getElementById('sankey-format-btn');
@@ -40,6 +42,8 @@ export class SankeyManager {
         this.valCol = document.getElementById('sankey-value-col');
         this.aggFunc = document.getElementById('sankey-agg-func');
         this.disambiguateNodes = document.getElementById('sankey-disambiguate-nodes');
+        this.topNSelect = document.getElementById('sankey-top-n');
+        this.nullHandlingSelect = document.getElementById('sankey-null-handling');
         this.palette = document.getElementById('sankey-palette');
         this.nodeAlign = document.getElementById('sankey-node-align');
         this.selectedColor = document.getElementById('sankey-selected-color');
@@ -55,6 +59,7 @@ export class SankeyManager {
         this.controlsCollapseBtn = document.getElementById('sankey-controls-collapse-btn');
         this.svg = d3.select('#sankey-svg');
         this.resizeTimeout = null;
+        this._inputDebounceTimer = null;
         this.getDatasetName = options.getDatasetName || null;
     }
 
@@ -87,10 +92,14 @@ export class SankeyManager {
     }
 
     teardown() {
+        clearTimeout(this.resizeTimeout);
+        clearTimeout(this._inputDebounceTimer);
+        this.resizeTimeout = null;
+        this._inputDebounceTimer = null;
         if (this.svg) {
             this.svg.selectAll('*').remove();
         }
-        this.graphData = null;
+        this.graphData = { nodes: [], links: [] };
         this.selectedNode = null;
     }
 
@@ -98,8 +107,14 @@ export class SankeyManager {
         this.teardown();
         this.customNodeColors = {};
         this.annotations = [];
+        this._annotationSeq = 1;
         this.selectedNode = null;
+        this.graphData = { nodes: [], links: [] };
         if (this.selectedNodeName) this.selectedNodeName.textContent = '(Select node)';
+        if (this.selectedColor) this.selectedColor.value = '#0072b2';
+        if (this.disambiguateNodes) this.disambiguateNodes.checked = true;
+        if (this.topNSelect) this.topNSelect.value = '50';
+        if (this.nullHandlingSelect) this.nullHandlingSelect.value = 'hide';
         if (this.textEditor) this.textEditor.value = '';
         if (this.sourceCol) this.sourceCol.value = '';
         if (this.targetCol) this.targetCol.value = '';
@@ -119,6 +134,7 @@ export class SankeyManager {
         const nodesMap = new Map();
         const links = [];
         const colors = { ...this.customNodeColors };
+        let skippedInvalidCount = 0;
 
         lines.forEach(line => {
             const trimmed = line.trim();
@@ -135,10 +151,15 @@ export class SankeyManager {
             const match = trimmed.match(flowRegex);
             if (match) {
                 const source = match[1].trim();
-                let valStr = match[2].trim().replace(/,/g, '');
-                const value = parseFloat(valStr) || 1;
+                const valStr = match[2].trim().replace(/,/g, '');
+                const value = parseFloat(valStr);
                 const target = match[3].trim();
                 const linkColor = match[4] ? match[4].trim() : null;
+
+                if (!Number.isFinite(value) || value <= 0 || source === target) {
+                    skippedInvalidCount++;
+                    return;
+                }
 
                 if (!nodesMap.has(source)) nodesMap.set(source, { name: source, id: source });
                 if (!nodesMap.has(target)) nodesMap.set(target, { name: target, id: target });
@@ -155,8 +176,10 @@ export class SankeyManager {
         const MAX_PARSED_LINKS = 100;
         let finalLinks = links;
         let finalNodes = Array.from(nodesMap.values());
+        let truncatedCount = 0;
 
         if (links.length > MAX_PARSED_LINKS) {
+            truncatedCount = links.length - MAX_PARSED_LINKS;
             links.sort((a, b) => b.value - a.value);
             finalLinks = links.slice(0, MAX_PARSED_LINKS);
             const activeNodeNames = new Set();
@@ -170,7 +193,9 @@ export class SankeyManager {
         return {
             nodes: finalNodes,
             links: finalLinks,
-            colors
+            colors,
+            truncatedCount,
+            skippedInvalidCount
         };
     }
 
@@ -182,33 +207,51 @@ export class SankeyManager {
         const valCol = this.valCol?.value;
         const aggFunc = this.aggFunc ? this.aggFunc.value : 'sum';
         const disambiguate = this.disambiguateNodes ? this.disambiguateNodes.checked : true;
+        const topNValue = this.topNSelect?.value || '50';
+        const isAllFlows = topNValue === 'all';
+        const maxFlows = isAllFlows ? 250 : (parseInt(topNValue, 10) || 50);
+        const nullHandling = this.nullHandlingSelect?.value || 'hide';
+        const capLabel = isAllFlows ? `first ${maxFlows} (safe cap)` : `top ${maxFlows}`;
 
         if (!srcCol || !tgtCol || srcCol === tgtCol) {
             return `// SankeyMatic Flow Example\nRevenue [120] Operating Expenses\nRevenue [80] Profit\nOperating Expenses [50] Salaries\nOperating Expenses [40] Marketing\nOperating Expenses [30] R&D\nProfit [20] Taxes\nProfit [60] Net Income\n:Revenue #2563eb\n:Profit #16a34a`;
         }
 
-        // Fast Path: Zero-copy DuckDB-Wasm columnar aggregation in WebWorker
-        if (window.duckdbEngine && window.duckdbEngine.isReady()) {
+        const sanitizeLabel = (val) => String(val ?? '')
+            .replace(/[\r\n]+/g, ' ')
+            .replace(/\[/g, '(')
+            .replace(/\]/g, ')')
+            .trim()
+            .replace(/^:/, '_');
+        const roundFlow = (v) => Math.round(v * 10000) / 10000;
+
+        // Fast Path: Zero-copy DuckDB-Wasm columnar aggregation in WebWorker (default hide mode only)
+        if (nullHandling === 'hide' && window.duckdbEngine && window.duckdbEngine.isReady()) {
             try {
-                const res = await window.duckdbEngine.aggregateSankeyFlows(srcCol, tgtCol, valCol, aggFunc, 50);
+                const res = await window.duckdbEngine.aggregateSankeyFlows(srcCol, tgtCol, valCol, aggFunc, maxFlows);
                 if (res && res.topFlows && res.topFlows.length > 0) {
                     let text = `// Generated from ${srcCol} -> ${tgtCol} (${aggFunc.toUpperCase()} ${valCol || 'rows'}) [DuckDB-Wasm]\n`;
                     if (res.remainingSum > 0) {
-                        text += `// Note: Displaying top 50 of ${res.totalFlows} flows for performance and readability\n`;
+                        text += `// Note: Displaying ${capLabel} of ${res.totalFlows} flows for performance and readability\n`;
                     }
                     res.topFlows.forEach(item => {
-                        let s = item.source;
-                        let t = item.target;
+                        const rounded = roundFlow(item.value);
+                        if (!Number.isFinite(rounded) || rounded <= 0) return;
+                        let s = sanitizeLabel(item.source);
+                        let t = sanitizeLabel(item.target);
                         if (disambiguate) {
                             s = `${s} (${srcCol})`;
                             t = `${t} (${tgtCol})`;
+                        } else if (s === t) {
+                            t = `${t} (target)`;
                         }
-                        text += `${s} [${Math.round(item.value * 100) / 100}] ${t}\n`;
+                        text += `${s} [${rounded}] ${t}\n`;
                     });
-                    if (res.remainingSum > 0) {
+                    const remRounded = roundFlow(res.remainingSum || 0);
+                    if (remRounded > 0) {
                         const otherSource = disambiguate ? `Other (${srcCol})` : 'Other';
-                        const otherTarget = disambiguate ? `Other (${tgtCol})` : 'Other';
-                        text += `${otherSource} [${Math.round(res.remainingSum * 100) / 100}] ${otherTarget}\n`;
+                        const otherTarget = disambiguate ? `Other (${tgtCol})` : 'Other (target)';
+                        text += `${otherSource} [${remRounded}] ${otherTarget}\n`;
                     }
                     return text;
                 }
@@ -217,32 +260,71 @@ export class SankeyManager {
             }
         }
 
-        const flowList = aggregateFlows(currentData, {
+        // Normalize empty source/target/value before JS aggregation (aggregateFlows drops empty strings and defaults NaN to 1)
+        const preparedData = [];
+        const isEmpty = (v) => v === null || v === undefined || String(v).trim() === '';
+        for (const row of currentData) {
+            const rawS = row[srcCol];
+            const rawT = row[tgtCol];
+            const rawV = valCol ? row[valCol] : undefined;
+            const emptyS = isEmpty(rawS);
+            const emptyT = isEmpty(rawT);
+            if (nullHandling === 'hide') {
+                if (emptyS || emptyT || (valCol && (isEmpty(rawV) || Number.isNaN(parseFloat(rawV))))) continue;
+                preparedData.push(row);
+            } else if (nullHandling === 'label') {
+                if (emptyS || emptyT) {
+                    preparedData.push({
+                        ...row,
+                        [srcCol]: emptyS ? '(Empty)' : rawS,
+                        [tgtCol]: emptyT ? '(Empty)' : rawT
+                    });
+                } else {
+                    preparedData.push(row);
+                }
+            } else if (nullHandling === 'zero') {
+                if (emptyS || emptyT) continue;
+                if (valCol && (isEmpty(rawV) || Number.isNaN(parseFloat(rawV)))) {
+                    preparedData.push({ ...row, [valCol]: 0 });
+                } else {
+                    preparedData.push(row);
+                }
+            } else {
+                preparedData.push(row);
+            }
+        }
+
+        const flowList = aggregateFlows(preparedData, {
             sourceCol: srcCol,
             targetCol: tgtCol,
             valCol,
             aggFunc,
-            disambiguate
+            disambiguate,
+            limit: 0
         });
 
-        const MAX_FLOWS = 50;
-        const topFlows = flowList.slice(0, MAX_FLOWS);
-        const remainingFlows = flowList.slice(MAX_FLOWS);
+        const topFlows = flowList.slice(0, maxFlows);
+        const remainingFlows = flowList.slice(maxFlows);
 
         let text = `// Generated from ${srcCol} -> ${tgtCol} (${aggFunc.toUpperCase()} ${valCol || 'rows'})\n`;
         if (remainingFlows.length > 0) {
-            text += `// Note: Displaying top ${MAX_FLOWS} of ${flowList.length} flows for performance and readability\n`;
+            text += `// Note: Displaying ${capLabel} of ${flowList.length} flows for performance and readability\n`;
         }
 
         topFlows.forEach(item => {
-            text += `${item.source} [${item.value}] ${item.target}\n`;
+            const rounded = roundFlow(item.value);
+            if (!Number.isFinite(rounded) || rounded <= 0) return;
+            const s = sanitizeLabel(item.source);
+            let t = sanitizeLabel(item.target);
+            if (s === t) t = `${t} (target)`;
+            text += `${s} [${rounded}] ${t}\n`;
         });
 
         if (remainingFlows.length > 0) {
-            const otherVal = Math.round(remainingFlows.reduce((sum, item) => sum + item.value, 0) * 100) / 100;
+            const otherVal = roundFlow(remainingFlows.reduce((sum, item) => sum + item.value, 0));
             if (otherVal > 0) {
                 const otherSource = disambiguate ? `Other (${srcCol})` : 'Other';
-                const otherTarget = disambiguate ? `Other (${tgtCol})` : 'Other';
+                const otherTarget = disambiguate ? `Other (${tgtCol})` : 'Other (target)';
                 text += `${otherSource} [${otherVal}] ${otherTarget}\n`;
             }
         }
@@ -251,11 +333,22 @@ export class SankeyManager {
     }
 
     updateColumnOptions() {
-        const currentData = this.getData();
-        if (!currentData || currentData.length === 0) return;
-        const columns = Object.keys(currentData[0]);
+        const currentData = this.getData() || [];
+        const hasData = currentData.length > 0;
+        const columns = hasData ? Object.keys(currentData[0] || {}) : [];
 
-        const numCol = columns.find(c => detectType(currentData[0][c]) === 'Number');
+        const sampleSize = Math.min(50, currentData.length);
+        const numCol = hasData ? columns.find(c => {
+            let sawNonEmpty = false;
+            for (let i = 0; i < sampleSize; i++) {
+                const v = currentData[i]?.[c];
+                if (v === null || v === undefined || v === '') continue;
+                sawNonEmpty = true;
+                if (detectType(v) !== 'Number') return false;
+            }
+            return sawNonEmpty;
+        }) : '';
+
         populateColumnSelects([
             { select: this.sourceCol, defaultIndex: 0 },
             { select: this.targetCol, defaultIndex: 1 },
@@ -291,7 +384,7 @@ export class SankeyManager {
         if (!isAutoFit) {
             const customW = parseInt(this.customWidthInput?.value, 10);
             const customH = parseInt(this.customHeightInput?.value, 10);
-            if (customW && customW >= 100) width = customW;
+            if (customW && customW >= 100) width = Math.max(260, customW);
             if (customH && customH >= 100) height = customH;
         } else {
             if (this.customWidthInput && (!this.customWidthInput.value || document.activeElement !== this.customWidthInput)) {
@@ -302,7 +395,8 @@ export class SankeyManager {
             }
         }
 
-        const margin = { top: 25, right: 120, bottom: 25, left: 120 };
+        const horizMargin = width < 360 ? Math.max(24, Math.floor(width * 0.18)) : 120;
+        const margin = { top: 25, right: horizMargin, bottom: 25, left: horizMargin };
 
         this.svg.selectAll('*').remove();
         this.svg.attr('viewBox', `0 0 ${width} ${height}`);
@@ -339,6 +433,7 @@ export class SankeyManager {
             });
         } catch (err) {
             console.warn("Sankey layout error:", err);
+            this.graphData = { nodes: [], links: [] };
             this.svg.append('text')
                 .attr('x', '50%')
                 .attr('y', '50%')
@@ -433,6 +528,21 @@ export class SankeyManager {
             .on('click', function (event, d) {
                 event.stopPropagation();
                 selectNode(d, this);
+            })
+            .on('mouseenter', function (_event, d) {
+                const connectedNodes = new Set([d.name]);
+                link.each(l => {
+                    if (l.source.name === d.name || l.target.name === d.name) {
+                        connectedNodes.add(l.source.name);
+                        connectedNodes.add(l.target.name);
+                    }
+                });
+                link.style('stroke-opacity', l => (l.source.name === d.name || l.target.name === d.name) ? 0.55 : 0.08);
+                node.style('opacity', n => connectedNodes.has(n.name) ? 1 : 0.35);
+            })
+            .on('mouseleave', function () {
+                link.style('stroke-opacity', 0.28);
+                node.style('opacity', 1);
             });
 
         const rect = node.append('rect')
@@ -461,6 +571,26 @@ export class SankeyManager {
         // Annotations
         const annotationGroup = g.append('g').attr('class', 'annotations');
         this.renderAnnotations(annotationGroup);
+
+        // Non-blocking canvas notice if flows were truncated or invalid
+        const notices = [];
+        if (parsed.truncatedCount > 0) {
+            notices.push(`Showing top 100 flows (${parsed.truncatedCount} truncated)`);
+        }
+        if (parsed.skippedInvalidCount > 0) {
+            notices.push(`${parsed.skippedInvalidCount} zero/negative/self-loop flow${parsed.skippedInvalidCount > 1 ? 's' : ''} skipped`);
+        }
+        if (notices.length > 0) {
+            this.svg.append('text')
+                .attr('class', 'sankey-status-notice')
+                .attr('x', width - 12)
+                .attr('y', height - 8)
+                .attr('text-anchor', 'end')
+                .attr('font-family', 'Inter, system-ui, sans-serif')
+                .attr('font-size', 10)
+                .attr('fill', '#b45309')
+                .text(notices.join(' · '));
+        }
     }
 
     renderAnnotations(group) {
@@ -482,22 +612,17 @@ export class SankeyManager {
 
         annSel.each(function (d) {
             const gEl = d3.select(this);
-            const boxWidth = Math.max(70, (d.text.length * 7.5) + 36);
-            const boxHeight = 26;
 
-            gEl.append('rect')
+            const bgRect = gEl.append('rect')
                 .attr('class', 'sankey-annotation-box')
                 .attr('x', -10)
-                .attr('y', -15)
-                .attr('width', boxWidth)
-                .attr('height', boxHeight);
+                .attr('y', -15);
 
-            gEl.append('text')
+            const textEl = gEl.append('text')
                 .attr('class', 'annotation-text')
                 .attr('x', 0)
                 .attr('y', 2)
                 .text(d.text)
-                .attr('title', 'Double-click to edit text')
                 .on('dblclick', function (event) {
                     event.stopPropagation();
                     const newText = prompt('Edit annotation text (or leave blank to delete):', d.text);
@@ -510,16 +635,33 @@ export class SankeyManager {
                         self.renderChart();
                     }
                 });
+            textEl.append('title').text('Double-click to edit text');
+
+            let bboxWidth = Math.max(40, d.text.length * 7.5);
+            let bboxHeight = 16;
+            try {
+                const bbox = textEl.node().getBBox();
+                if (bbox && bbox.width > 0) {
+                    bboxWidth = bbox.width;
+                    bboxHeight = bbox.height;
+                }
+            } catch (_) {
+                // Fallback when SVG is detached or hidden
+            }
+
+            const boxWidth = Math.max(70, bboxWidth + 36);
+            const boxHeight = Math.max(26, bboxHeight + 10);
+            bgRect.attr('width', boxWidth).attr('height', boxHeight);
 
             const deleteBtn = gEl.append('g')
                 .attr('class', 'delete-btn-group')
                 .attr('transform', `translate(${boxWidth - 18}, -2)`)
-                .attr('title', 'Delete text box')
                 .on('click', function (event) {
                     event.stopPropagation();
                     self.annotations = self.annotations.filter(a => a.id !== d.id);
                     self.renderChart();
                 });
+            deleteBtn.append('title').text('Delete text box');
 
             deleteBtn.append('circle')
                 .attr('r', 7)
@@ -547,7 +689,7 @@ export class SankeyManager {
             });
         }
 
-        [this.sourceCol, this.targetCol, this.valCol, this.aggFunc, this.disambiguateNodes].forEach(el => {
+        [this.sourceCol, this.targetCol, this.valCol, this.aggFunc, this.disambiguateNodes, this.topNSelect, this.nullHandlingSelect].forEach(el => {
             if (el) {
                 el.addEventListener('change', async () => {
                     if (this.textEditor) this.textEditor.value = await this.generateFromCSV();
@@ -558,7 +700,12 @@ export class SankeyManager {
 
         if (this.palette) this.palette.addEventListener('change', () => this.renderChart());
         if (this.nodeAlign) this.nodeAlign.addEventListener('change', () => this.renderChart());
-        if (this.textEditor) this.textEditor.addEventListener('input', () => this.renderChart());
+        if (this.textEditor) {
+            this.textEditor.addEventListener('input', () => {
+                clearTimeout(this._inputDebounceTimer);
+                this._inputDebounceTimer = setTimeout(() => this.renderChart(), 150);
+            });
+        }
 
         if (this.autoFitCheckbox) {
             this.autoFitCheckbox.addEventListener('change', () => {
@@ -624,7 +771,7 @@ export class SankeyManager {
                 const text = prompt('Enter annotation text to place on chart:');
                 if (text) {
                     this.annotations.push({
-                        id: Date.now(),
+                        id: this._annotationSeq++,
                         text,
                         x: 150 + Math.random() * 200,
                         y: 100 + Math.random() * 150
@@ -672,13 +819,15 @@ export class SankeyManager {
             valCol: (this.valCol && this.valCol.value) || '',
             aggFunc: (this.aggFunc && this.aggFunc.value) || 'sum',
             disambiguateNodes: !!(this.disambiguateNodes && this.disambiguateNodes.checked),
+            topN: (this.topNSelect && this.topNSelect.value) || '50',
+            nullHandling: (this.nullHandlingSelect && this.nullHandlingSelect.value) || 'hide',
             palette: (this.palette && this.palette.value) || 'accessible',
             nodeAlign: (this.nodeAlign && this.nodeAlign.value) || 'justify',
             autoFit: !!(this.autoFitCheckbox && this.autoFitCheckbox.checked),
             customWidth: (this.customWidthInput && this.customWidthInput.value) || '',
             customHeight: (this.customHeightInput && this.customHeightInput.value) || '',
             customNodeColors: { ...this.customNodeColors },
-            annotations: Array.isArray(this.annotations) ? [...this.annotations] : []
+            annotations: Array.isArray(this.annotations) ? this.annotations.map(a => ({ ...a })) : []
         };
     }
 
@@ -692,11 +841,9 @@ export class SankeyManager {
         if (this.disambiguateNodes && state.disambiguateNodes !== undefined) {
             this.disambiguateNodes.checked = !!state.disambiguateNodes;
         }
+        if (state.topN && this.topNSelect) this.topNSelect.value = state.topN;
+        if (state.nullHandling && this.nullHandlingSelect) this.nullHandlingSelect.value = state.nullHandling;
         if (state.palette && this.palette) this.palette.value = state.palette;
-        // Migrate legacy rainbow defaults to accessible palette once
-        if (this.palette && ['category10', 'tableau10'].includes(this.palette.value)) {
-            this.palette.value = 'accessible';
-        }
         if (state.nodeAlign && this.nodeAlign) this.nodeAlign.value = state.nodeAlign;
         if (this.autoFitCheckbox && state.autoFit !== undefined) {
             this.autoFitCheckbox.checked = !!state.autoFit;
@@ -704,7 +851,11 @@ export class SankeyManager {
         if (state.customWidth && this.customWidthInput) this.customWidthInput.value = state.customWidth;
         if (state.customHeight && this.customHeightInput) this.customHeightInput.value = state.customHeight;
         if (state.customNodeColors) this.customNodeColors = { ...state.customNodeColors };
-        if (Array.isArray(state.annotations)) this.annotations = [...state.annotations];
+        if (Array.isArray(state.annotations)) {
+            this.annotations = state.annotations.map(a => ({ ...a }));
+            const maxId = this.annotations.reduce((m, a) => Math.max(m, Number(a.id) || 0), 0);
+            this._annotationSeq = Math.max(this._annotationSeq, maxId + 1);
+        }
         if (state.text !== undefined && this.textEditor) {
             this.textEditor.value = state.text;
         }

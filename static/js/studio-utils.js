@@ -113,6 +113,58 @@ export function bindSidebarToggle({ sidebar, collapseBtn, storageKey, onToggle }
         collapseBtn.addEventListener('click', () => setCollapsed(true));
     }
 
+    // Enable drag-to-resize on syntax panels while preserving standard CSS default width.
+    if (typeof document !== 'undefined' && sidebar.classList?.contains('syntax-sidebar') && !sidebar.querySelector('.syntax-sidebar-resizer')) {
+        const widthKey = storageKey ? `${storageKey}_width` : null;
+        const savedWidth = widthKey ? parseInt(localStorage.getItem(widthKey), 10) : NaN;
+        if (Number.isFinite(savedWidth) && savedWidth >= 200) {
+            sidebar.style.width = `${savedWidth}px`;
+        }
+
+        const handle = document.createElement('div');
+        handle.className = 'syntax-sidebar-resizer';
+        handle.setAttribute('role', 'separator');
+        handle.setAttribute('aria-orientation', 'vertical');
+        handle.setAttribute('aria-label', 'Resize syntax panel');
+        handle.title = 'Drag to resize (double-click to reset)';
+        sidebar.appendChild(handle);
+
+        handle.addEventListener('dblclick', () => {
+            sidebar.style.width = '';
+            if (widthKey) localStorage.removeItem(widthKey);
+            window.dispatchEvent(new Event('resize'));
+        });
+
+        handle.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            const startX = e.clientX;
+            const startWidth = sidebar.getBoundingClientRect().width;
+            sidebar.classList.add('resizing');
+            document.body.style.cursor = 'col-resize';
+
+            const onMove = (moveEvent) => {
+                const maxW = Math.min(720, Math.floor(window.innerWidth * 0.55));
+                const nextW = Math.min(maxW, Math.max(200, Math.round(startWidth + (moveEvent.clientX - startX))));
+                sidebar.style.width = `${nextW}px`;
+            };
+
+            const onUp = () => {
+                sidebar.classList.remove('resizing');
+                document.body.style.cursor = '';
+                window.removeEventListener('mousemove', onMove);
+                window.removeEventListener('mouseup', onUp);
+                const finalW = Math.round(sidebar.getBoundingClientRect().width);
+                if (widthKey && Number.isFinite(finalW) && finalW >= 200) {
+                    localStorage.setItem(widthKey, String(finalW));
+                }
+                window.dispatchEvent(new Event('resize'));
+            };
+
+            window.addEventListener('mousemove', onMove);
+            window.addEventListener('mouseup', onUp);
+        });
+    }
+
     return { setCollapsed };
 }
 

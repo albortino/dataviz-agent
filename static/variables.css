@@ -34,7 +34,10 @@
    --r-full: 9999px;
    --h-sm: 30px;
    --h-md: 34px;
+   --pane-header-h: 42px;
    --header-h: 52px;
+   --chart-single: #0072B2;
+   --chart-highlight: #D55E00;
    --shadow-sm: 0 1px 2px rgb(15 23 42 / .06);
    --shadow-pop: 0 10px 25px -5px rgb(15 23 42 / .12);
    --color-primary-glow: rgba(37, 99, 235, .16);

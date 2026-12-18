@@ -196,7 +196,7 @@
                                 <div class="dropdown-item-icon-box"><i class="fa-solid fa-braille"
                                         aria-hidden="true"></i></div>
                                 <div class="dropdown-item-text-group">
-                                    <span class="dropdown-item-label">Sanddance Particles</span>
+                                    <span class="dropdown-item-label">SandDance Particles</span>
                                     <span class="dropdown-item-sub">3D unit scatter &amp; density charts</span>
                                 </div>
                             </div>
@@ -499,6 +499,28 @@
                                 </select>
                             </div>
                             <div class="control-group">
+                                <div class="dimensions-grid-2col">
+                                    <div class="dimension-input-group">
+                                        <span class="dimension-label-text">Top-N Flows</span>
+                                        <select id="sankey-top-n" class="control-select">
+                                            <option value="10">Top 10</option>
+                                            <option value="20">Top 20</option>
+                                            <option value="35">Top 35</option>
+                                            <option value="50" selected>Top 50</option>
+                                            <option value="all">All</option>
+                                        </select>
+                                    </div>
+                                    <div class="dimension-input-group">
+                                        <span class="dimension-label-text">Empty Values</span>
+                                        <select id="sankey-null-handling" class="control-select">
+                                            <option value="hide" selected>Hide</option>
+                                            <option value="label">Show (Empty)</option>
+                                            <option value="zero">Treat as 0</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="control-group">
                                 <label class="curves-checkbox-item curves-checkbox-subitem"
                                     title="Prefix/suffix stage names to source and target to allow multi-election transitions or shared category names without circular loops">
                                     <input type="checkbox" id="sankey-disambiguate-nodes" checked>
@@ -544,10 +566,15 @@
                                     <option value="cool">Cool</option>
                                 </select>
                             </div>
-                            <!-- Alignment kept as default justify without cluttering the toolbar -->
-                            <select id="sankey-node-align" class="control-select hidden-element">
-                                <option value="justify" selected>Justify</option>
-                            </select>
+                            <div class="control-group">
+                                <label for="sankey-node-align">Node Alignment</label>
+                                <select id="sankey-node-align" class="control-select">
+                                    <option value="justify" selected>Justify</option>
+                                    <option value="left">Left</option>
+                                    <option value="right">Right</option>
+                                    <option value="center">Center</option>
+                                </select>
+                            </div>
 
                             <div class="control-group">
                                 <label id="sankey-color-label">Node Color <span id="sankey-selected-node-name"
@@ -627,17 +654,17 @@
                         </div>
                         <div class="controls-sidebar-body">
 
-                            <div class="control-group">
+                            <div class="control-group chart-type-hero">
                                 <label for="mermaid-chart-preset">Chart Type</label>
                                 <select id="mermaid-chart-preset" class="control-select">
                                     <option value="xychart" selected>XY Chart (Bar / Metric)</option>
                                     <option value="pie">Pie Chart (Distribution)</option>
-                                    <option value="sankey">Sankey Diagram (Flow / Transitions)</option>
-                                    <option value="radar">Radar Chart (Multi-Metric Comparison)</option>
-                                    <option value="treemap">Treemap (Hierarchical Proportions)</option>
+                                    <option value="sankey">Sankey (Flow / Transitions)</option>
+                                    <option value="radar">Radar (Multi-Metric)</option>
+                                    <option value="treemap">Treemap (Hierarchy)</option>
                                     <option value="flowchart">Flowchart (Source &rarr; Target)</option>
-                                    <option value="erDiagram">ER Diagram (Entity-Relationship)</option>
-                                    <option value="sequence">Sequence Diagram (Workflow)</option>
+                                    <option value="erDiagram">ER Diagram (Schema &amp; Links)</option>
+                                    <option value="sequence">Sequence (Workflow)</option>
                                 </select>
                             </div>
 
@@ -687,6 +714,63 @@
                                 </select>
                             </div>
 
+                            <div id="mermaid-limit-group" class="control-group">
+                                <div class="dimensions-grid-2col">
+                                    <div class="dimension-input-group">
+                                        <span class="dimension-label-text">Sort</span>
+                                        <select id="mermaid-sort-order" class="control-select">
+                                            <option value="default" selected>Natural</option>
+                                            <option value="desc">Value ↓</option>
+                                            <option value="asc">Value ↑</option>
+                                            <option value="alpha">Name A–Z</option>
+                                        </select>
+                                    </div>
+                                    <div class="dimension-input-group">
+                                        <span class="dimension-label-text">Top-N</span>
+                                        <select id="mermaid-top-n" class="control-select">
+                                            <option value="5">Top 5 + Other</option>
+                                            <option value="8">Top 8 + Other</option>
+                                            <option value="10" selected>Top 10 + Other</option>
+                                            <option value="15">Top 15 + Other</option>
+                                            <option value="20">Top 20 + Other</option>
+                                            <option value="all">All</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div id="mermaid-data-mode-group" class="control-group">
+                                <div class="dimensions-grid-2col">
+                                    <div class="dimension-input-group">
+                                        <span class="dimension-label-text">Scale</span>
+                                        <select id="mermaid-scale-mode" class="control-select">
+                                            <option value="abs" selected>Absolute</option>
+                                            <option value="pct">% of Total</option>
+                                        </select>
+                                    </div>
+                                    <div class="dimension-input-group">
+                                        <span class="dimension-label-text">Empty Values</span>
+                                        <select id="mermaid-null-handling" class="control-select">
+                                            <option value="hide" selected>Hide</option>
+                                            <option value="label">Show (Empty)</option>
+                                            <option value="zero">Treat as 0</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div id="mermaid-date-unit-group" class="control-group" style="display: none;">
+                                <label for="mermaid-date-unit">Date Grouping</label>
+                                <select id="mermaid-date-unit" class="control-select">
+                                    <option value="none" selected>Exact</option>
+                                    <option value="year">Year</option>
+                                    <option value="quarter">Quarter</option>
+                                    <option value="month">Month</option>
+                                    <option value="week">Week</option>
+                                    <option value="day">Day</option>
+                                </select>
+                            </div>
+
 
                             <hr class="control-divider">
 
@@ -707,6 +791,10 @@
                                 <button id="mermaid-pin-canvas-btn" class="button icon-button"
                                     title="Pin diagram to Insight Canvas">
                                     <i class="fa-solid fa-thumbtack"></i><span>Pin to Canvas</span>
+                                </button>
+                                <button id="mermaid-copy-md-btn" class="button icon-button"
+                                    title="Copy fenced Markdown Mermaid block">
+                                    <i class="fa-brands fa-markdown"></i><span>Copy Markdown</span>
                                 </button>
                                 <button id="mermaid-demo-btn" class="button icon-button"
                                     title="Show a sample demo diagram with full configuration enabled">
@@ -784,18 +872,24 @@
                             </div>
                         </div>
                         <div class="controls-sidebar-body">
-                            <div class="control-group">
+                            <div class="control-group chart-type-hero">
                                 <label for="vega-chart-preset">Chart Type</label>
                                 <select id="vega-chart-preset" class="control-select">
                                     <option value="bar" selected>Bar Chart</option>
+                                    <option value="bar-horizontal">Horizontal Bar</option>
+                                    <option value="bar-stacked">Stacked Bar</option>
+                                    <option value="bar-normalized">100% Stacked Bar</option>
+                                    <option value="histogram">Histogram (Binned)</option>
                                     <option value="line">Line Chart</option>
                                     <option value="point">Scatter / Points</option>
                                     <option value="circle">Circles</option>
                                     <option value="area">Area Chart</option>
-                                    <option value="arc">Arc / Pie Chart</option>
+                                    <option value="arc">Donut / Arc Chart</option>
+                                    <option value="pie">Pie Chart</option>
                                     <option value="boxplot">Boxplot</option>
                                     <option value="tick">Tick Chart</option>
-                                    <option value="rect">Heatmap / Rect</option>
+                                    <option value="heatmap">Heatmap / Rect</option>
+                                    <option value="rect">Rect Grid</option>
                                     <option value="rule">Rule / Threshold</option>
                                 </select>
                             </div>
@@ -831,6 +925,62 @@
                                     <option value="min">Min</option>
                                     <option value="max">Max</option>
                                     <option value="count">Count</option>
+                                </select>
+                            </div>
+
+                            <div id="vega-top-n-group" class="control-group">
+                                <label for="vega-top-n">Top-N Limit (Rest → Other)</label>
+                                <select id="vega-top-n" class="control-select">
+                                    <option value="all" selected>All Categories</option>
+                                    <option value="5">Top 5 + Other</option>
+                                    <option value="8">Top 8 + Other</option>
+                                    <option value="10">Top 10 + Other</option>
+                                    <option value="15">Top 15 + Other</option>
+                                    <option value="20">Top 20 + Other</option>
+                                </select>
+                            </div>
+
+                            <div class="control-group">
+                                <div class="dimensions-grid-2col">
+                                    <div class="dimension-input-group">
+                                        <span class="dimension-label-text">Scale Mode</span>
+                                        <select id="vega-scale-mode" class="control-select">
+                                            <option value="abs" selected>Absolute</option>
+                                            <option value="pct">% of Total</option>
+                                            <option value="index">Index = 100</option>
+                                        </select>
+                                    </div>
+                                    <div class="dimension-input-group">
+                                        <span class="dimension-label-text">Empty Values</span>
+                                        <select id="vega-null-handling" class="control-select">
+                                            <option value="hide" selected>Hide</option>
+                                            <option value="label">Show (Empty)</option>
+                                            <option value="zero">Treat as 0</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div id="vega-date-unit-group" class="control-group" style="display: none;">
+                                <label for="vega-date-unit">Date Granularity</label>
+                                <select id="vega-date-unit" class="control-select">
+                                    <option value="none" selected>Exact</option>
+                                    <option value="year">Year</option>
+                                    <option value="yearquarter">Quarter</option>
+                                    <option value="yearmonth">Month</option>
+                                    <option value="yearweek">Week</option>
+                                    <option value="yearmonthdate">Day</option>
+                                </select>
+                            </div>
+
+                            <div id="vega-bins-group" class="control-group" style="display: none;">
+                                <label for="vega-max-bins">Histogram Bins</label>
+                                <select id="vega-max-bins" class="control-select">
+                                    <option value="auto" selected>Auto</option>
+                                    <option value="5">5 bins</option>
+                                    <option value="10">10 bins</option>
+                                    <option value="20">20 bins</option>
+                                    <option value="30">30 bins</option>
                                 </select>
                             </div>
 
@@ -870,6 +1020,47 @@
                                     <i class="fa-solid fa-chevron-down details-chevron"></i>
                                 </summary>
                                 <div class="vega-section-content">
+                                    <div class="control-group">
+                                        <label for="vega-theme-select">Theme</label>
+                                        <select id="vega-theme-select" class="control-select">
+                                            <option value="default" selected>Default (Okabe-Ito)</option>
+                                            <option value="editorial">Editorial (Warm Serif)</option>
+                                            <option value="minimal">Minimal (Clean Gridless)</option>
+                                            <option value="dark">Dark (Slate Canvas)</option>
+                                            <option value="monochrome">Monochrome (Grayscale)</option>
+                                            <option value="tableau">Tableau 10</option>
+                                        </select>
+                                    </div>
+                                    <div class="control-group">
+                                        <label for="vega-number-format">Number Format</label>
+                                        <select id="vega-number-format" class="control-select">
+                                            <option value="auto" selected>Auto</option>
+                                            <option value="~s">Compact (1.2K)</option>
+                                            <option value=",.0f">Integer (1,234)</option>
+                                            <option value=",.2f">Decimal (1,234.56)</option>
+                                            <option value=".1%">Percent (45.2%)</option>
+                                            <option value="$,.2s">Currency ($1.2M)</option>
+                                        </select>
+                                    </div>
+                                    <div class="control-group">
+                                        <label for="vega-highlight-cat">Highlight Category</label>
+                                        <select id="vega-highlight-cat" class="control-select">
+                                            <option value="" selected>(None)</option>
+                                        </select>
+                                    </div>
+                                    <div class="control-group">
+                                        <label for="vega-ref-line">Reference Line</label>
+                                        <div class="dimensions-grid-2col">
+                                            <select id="vega-ref-line" class="control-select">
+                                                <option value="none" selected>None</option>
+                                                <option value="mean">Mean</option>
+                                                <option value="median">Median</option>
+                                                <option value="custom">Custom</option>
+                                            </select>
+                                            <input type="number" id="vega-ref-value" class="control-input"
+                                                placeholder="Value" style="display: none;">
+                                        </div>
+                                    </div>
                                     <label class="curves-checkbox-item">
                                         <input type="checkbox" id="vega-mark-filled" checked>
                                         <span>Filled Marks</span>
@@ -939,8 +1130,10 @@
                                         <label for="vega-sort-order">Sort Order</label>
                                         <select id="vega-sort-order" class="control-select">
                                             <option value="default" selected>Natural / Default</option>
-                                            <option value="ascending">Ascending (A-Z, 0-9)</option>
-                                            <option value="descending">Descending (Z-A, 9-0)</option>
+                                            <option value="-y">Value High &rarr; Low</option>
+                                            <option value="y">Value Low &rarr; High</option>
+                                            <option value="ascending">Name (A-Z)</option>
+                                            <option value="descending">Name (Z-A)</option>
                                         </select>
                                     </div>
                                     <div class="dimensions-grid-2col">
