@@ -430,6 +430,10 @@
     transition: box-shadow 0.15s ease, border-color 0.15s ease;
 }
 
+.canvas-text-note.is-agent-note {
+    border-left: 3px solid var(--c-primary);
+}
+
 .canvas-text-note:hover {
     box-shadow: 0 4px 14px -2px rgb(15 23 42 / 0.1);
     border-color: var(--c-border-strong);

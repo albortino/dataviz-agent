@@ -10,7 +10,7 @@
  *  - Provider Settings: ./js/settings.js
  */
 
-import { detectType, parseValue, processFullCSV } from './js/data-transform.js';
+import { detectType, detectColumnType, parseValue, processFullCSV } from './js/data-transform.js';
 import { duckdbEngine } from './js/duckdb-engine.js';
 import { LineUpManager, summarizeLineupDump } from './js/lineup.js';
 import { MermaidManager } from './js/mermaid.js';
@@ -351,14 +351,18 @@ document.addEventListener('DOMContentLoaded', () => {
         switchToView: activateViewByName,
         openSettingsModal: () => inspectorDrawer?.open('model'),
         showToast: (msg, action) => showToast(msg, action),
-        onOpenViewLink: openViewLinkCard
+        onOpenViewLink: openViewLinkCard,
+        isCopilotBusy: () => Boolean(agentMgr.isChatBusy)
     });
+    agentMgr.getCanvasManager = () => canvasMgr;
+    agentMgr.onSwitchToCanvas = () => activateViewByName('canvas');
+    agentMgr.isAutoExploreRunning = () => autoExploreCtrl.running;
     agentMgr.onStartAutoExplore = (focusPrompt = '') => {
         const hasLlm = typeof agentMgr.hasAvailableLlm === 'function'
             ? agentMgr.hasAvailableLlm()
             : Boolean(agentMgr.hasBrowserApiKey?.() || settingsMgr.serverSettings?.has_server_key);
         if (!hasLlm) {
-            showToast('Configure an API key in Settings to use Draft Story', {
+            showToast('Configure an API key in Settings to use Explore modes', {
                 label: 'Configure key',
                 onClick: () => inspectorDrawer?.open('model')
             });
@@ -917,11 +921,11 @@ document.addEventListener('DOMContentLoaded', () => {
         pendingFile = file;
         Papa.parse(file, {
             header: true,
-            preview: 5,
+            preview: 50,
             skipEmptyLines: true,
             complete: (results) => {
                 const columns = results.meta.fields || [];
-                const sampleRow = results.data[0] || {};
+                const previewRows = results.data || [];
 
                 let html = `
                   <div class="import-config-section">
@@ -953,10 +957,14 @@ document.addEventListener('DOMContentLoaded', () => {
                   <div class="columns-list">
               `;
 
+                const colValuesMap = {};
                 columns.forEach((col, idx) => {
-                    const detected = detectType(sampleRow[col]);
+                    const colValues = previewRows.map(r => r?.[col]);
+                    colValuesMap[col] = colValues;
+                    const detected = detectColumnType(colValues, 'auto');
                     const checkId = `col-check-${idx}`;
-                    const sampleVal = sampleRow[col] !== undefined && sampleRow[col] !== '' ? String(sampleRow[col]) : 'empty';
+                    const firstNonEmpty = colValues.find(v => v !== undefined && v !== null && String(v).trim() !== '');
+                    const sampleVal = firstNonEmpty !== undefined ? String(firstNonEmpty) : 'empty';
                     const safeCol = escapeHtml(col);
                     const safeSample = escapeHtml(sampleVal);
                     html += `
@@ -1017,6 +1025,19 @@ document.addEventListener('DOMContentLoaded', () => {
                             const row = chk.closest('.column-config');
                             row.classList.add('deselected');
                             row.querySelector('.column-type-select').disabled = true;
+                        });
+                    });
+                }
+
+                const decimalEl = document.getElementById('csv-decimal');
+                if (decimalEl) {
+                    decimalEl.addEventListener('change', () => {
+                        const dec = decimalEl.value || 'auto';
+                        modalBody.querySelectorAll('.column-type-select').forEach(sel => {
+                            const col = sel.dataset.column;
+                            if (col && colValuesMap[col]) {
+                                sel.value = detectColumnType(colValuesMap[col], dec);
+                            }
                         });
                     });
                 }

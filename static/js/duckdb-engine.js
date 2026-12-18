@@ -12,6 +12,46 @@ export function quoteIdent(ident) {
     return `"${String(ident).replace(/"/g, '""')}"`;
 }
 
+/**
+ * Build a typed SELECT projection list for staging raw all-VARCHAR CSV rows into DuckDB.
+ * Supports '.' / ',' / 'auto' decimal parsing while returning NULL for non-numeric strings.
+ */
+export function buildTypedSelectSQL(columns = [], types = {}, decimalSeparator = 'auto') {
+    if (!Array.isArray(columns) || columns.length === 0) return '*';
+
+    return columns.map((col) => {
+        const ident = quoteIdent(col);
+        const type = types[col] || 'String';
+
+        if (type === 'Number') {
+            const stripped = `TRIM(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(CAST(${ident} AS VARCHAR)), '^([+-]?)\\s*[$€£¥₹]', '\\1'), '[$€£¥₹%]+$', ''))`;
+            const noSpace = `CASE WHEN REGEXP_MATCHES(${stripped}, '^[+-]?\\d{1,3}([ \\u00A0\\u202F]\\d{3})+([.,]\\d+)?$') THEN REGEXP_REPLACE(${stripped}, '[ \\u00A0\\u202F]', '', 'g') ELSE ${stripped} END`;
+
+            if (decimalSeparator === '.') {
+                return `TRY_CAST(CASE WHEN REGEXP_MATCHES(${noSpace}, '^[+-]?(\\d+(\\.\\d+)?|\\.\\d+|\\d{1,3}(,\\d{3})+(\\.\\d+)?)([eE][+-]?\\d+)?$') THEN REPLACE(${noSpace}, ',', '') ELSE NULL END AS DOUBLE) AS ${ident}`;
+            }
+            if (decimalSeparator === ',') {
+                return `TRY_CAST(CASE WHEN REGEXP_MATCHES(${noSpace}, '^[+-]?(\\d+(,\\d+)?|,\\d+|\\d{1,3}(\\.\\d{3})+(,\\d+)?)([eE][+-]?\\d+)?$') THEN REPLACE(REPLACE(${noSpace}, '.', ''), ',', '.') ELSE NULL END AS DOUBLE) AS ${ident}`;
+            }
+            return `TRY_CAST(CASE WHEN REGEXP_MATCHES(${noSpace}, '^[+-]?\\d{1,3}(\\.\\d{3})+,\\d+([eE][+-]?\\d+)?$') THEN REPLACE(REPLACE(${noSpace}, '.', ''), ',', '.') WHEN REGEXP_MATCHES(${noSpace}, '^[+-]?\\d{1,3}(,\\d{3})+\\.\\d+([eE][+-]?\\d+)?$') THEN REPLACE(${noSpace}, ',', '') WHEN REGEXP_MATCHES(${noSpace}, '^[+-]?\\d{1,3}(,\\d{3}){2,}$') THEN REPLACE(${noSpace}, ',', '') WHEN REGEXP_MATCHES(${noSpace}, '^[+-]?[1-9]\\d{0,2},\\d{3}$') THEN REPLACE(${noSpace}, ',', '') WHEN REGEXP_MATCHES(${noSpace}, '^[+-]?\\d*,\\d+([eE][+-]?\\d+)?$') THEN REPLACE(${noSpace}, ',', '.') WHEN REGEXP_MATCHES(${noSpace}, '^[+-]?\\d{1,3}(\\.\\d{3}){2,}$') THEN REPLACE(${noSpace}, '.', '') WHEN REGEXP_MATCHES(${noSpace}, '^[+-]?(\\d+(\\.\\d+)?|\\.\\d+)([eE][+-]?\\d+)?$') THEN ${noSpace} ELSE NULL END AS DOUBLE) AS ${ident}`;
+        }
+
+        if (type === 'Boolean') {
+            return `TRY_CAST(${ident} AS BOOLEAN) AS ${ident}`;
+        }
+        if (type === 'Date') {
+            return `COALESCE(strftime(TRY_CAST(${ident} AS DATE), '%Y-%m-%d'), ${ident}) AS ${ident}`;
+        }
+        if (type === 'DateTime') {
+            return `COALESCE(CAST(TRY_CAST(${ident} AS TIMESTAMP) AS VARCHAR), ${ident}) AS ${ident}`;
+        }
+        if (type === 'Time') {
+            return `TRIM(CAST(${ident} AS VARCHAR)) AS ${ident}`;
+        }
+        return `CAST(${ident} AS VARCHAR) AS ${ident}`;
+    }).join(', ');
+}
+
 export function tableToObjects(table, limit = null) {
     if (!table) return [];
     const numRows = table.numRows || 0;
@@ -181,16 +221,33 @@ export class DuckDBEngine {
 
         await this.db.registerFileBuffer(fileName, buffer);
 
-        let readOptions = `header=true`;
+        let readOptions = `header=true, all_varchar=true`;
         if (options.delimiter) {
             readOptions += `, delim='${options.delimiter.replace(/'/g, "\\'")}'`;
         }
-        if (options.decimalSeparator && options.decimalSeparator !== 'auto') {
-            readOptions += `, decimal_separator='${options.decimalSeparator}'`;
-        }
 
-        const sql = `CREATE OR REPLACE TABLE ${this.tableName} AS SELECT * FROM read_csv_auto('${fileName}', ${readOptions});`;
-        await this.conn.query(sql);
+        const rawTable = '__raw_csv';
+        try {
+            await this.conn.query(`CREATE OR REPLACE TABLE ${rawTable} AS SELECT * FROM read_csv_auto('${fileName}', ${readOptions});`);
+            const infoTable = await this.conn.query(`PRAGMA table_info('${rawTable}');`);
+            const allCols = tableToObjects(infoTable).map(r => r.name).filter(Boolean);
+            const colSet = new Set(allCols);
+            const targetCols = (Array.isArray(options.selectedColumns) && options.selectedColumns.length > 0)
+                ? options.selectedColumns.filter(c => colSet.has(c))
+                : allCols;
+
+            let resolvedTypes = (options.types && Object.keys(options.types).length > 0) ? options.types : null;
+            if (!resolvedTypes && typeof options.inferTypes === 'function' && targetCols.length > 0) {
+                const sampleTable = await this.conn.query(`SELECT * FROM ${rawTable} LIMIT 50;`);
+                const sampleRows = tableToObjects(sampleTable);
+                resolvedTypes = options.inferTypes(sampleRows, targetCols) || {};
+            }
+
+            const selectSQL = buildTypedSelectSQL(targetCols, resolvedTypes || {}, options.decimalSeparator || 'auto');
+            await this.conn.query(`CREATE OR REPLACE TABLE ${this.tableName} AS SELECT ${selectSQL} FROM ${rawTable};`);
+        } finally {
+            try { await this.conn.query(`DROP TABLE IF EXISTS ${rawTable};`); } catch { }
+        }
         this.hasTable = true;
 
         const countTable = await this.conn.query(`SELECT COUNT(*) as count FROM ${this.tableName};`);

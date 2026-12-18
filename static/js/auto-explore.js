@@ -1,4 +1,5 @@
 import { runBrowserDirectAgent } from './browser-agent.js';
+import { isAgentCard } from './canvas.js';
 
 const COL_WIDTH = 460;
 const GAP_X = 32;
@@ -15,7 +16,7 @@ const START_Y = 60;
 /**
  * Normalize a raw Vega-Lite spec (object or JSON string) for crisp rendering inside a Canvas card.
  */
-function normalizeVegaSpec(rawSpec) {
+export function normalizeVegaSpec(rawSpec) {
     let spec = rawSpec;
     if (typeof spec === 'string') {
         try {
@@ -223,6 +224,177 @@ export function computeStoryboardLayout(existingCards = [], storyPayload = {}) {
     return items;
 }
 
+export function ensureAgentPrefix(text, prefix = 'AGENT:') {
+    const trimmed = String(text ?? '').trimStart();
+    if (!trimmed) return prefix;
+    return /^AGENT\b/i.test(trimmed) ? trimmed : `${prefix} ${trimmed}`;
+}
+
+function stripVegaDataValues(spec) {
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
+    const compact = {};
+    const keys = ['title', 'description', 'mark', 'encoding', 'transform', 'layer', 'facet', 'hconcat', 'vconcat', 'concat', 'params', 'resolve'];
+    for (const k of keys) {
+        if (spec[k] !== undefined) compact[k] = spec[k];
+    }
+    if (Array.isArray(spec.data?.values)) {
+        compact.data = { inline_rows_omitted: spec.data.values.length };
+    }
+    return compact;
+}
+
+export function readAgentCanvasMemory(canvasMgr, { maxChars = 6000 } = {}) {
+    if (!canvasMgr) return { cards: [], text: '' };
+    canvasMgr.flushPendingEdits?.();
+
+    const allCards = canvasMgr.cards instanceof Map
+        ? Array.from(canvasMgr.cards.values())
+        : (canvasMgr.exportState?.()?.cards || []);
+
+    const agentCards = allCards.filter(isAgentCard);
+    if (agentCards.length === 0) return { cards: [], text: '' };
+
+    const chunks = [];
+    let usedChars = 0;
+
+    for (const card of agentCards) {
+        let entry = '';
+        if (card.type === 'text') {
+            const rawContent = String(card.payload?.content || '');
+            const userEdited = Boolean(card.meta?.userEdited) || (
+                card.meta?.lastAgentContent !== undefined && rawContent !== card.meta.lastAgentContent
+            );
+            entry = `- [text id=${card.id}${userEdited ? ' | USER EDITED' : ''}]\n${rawContent.trim()}`;
+        } else if (card.type === 'vega') {
+            const compactSpec = stripVegaDataValues(card.payload?.spec);
+            entry = `- [vega id=${card.id} title=${JSON.stringify(card.title || '')}]\n${JSON.stringify(compactSpec)}`;
+        }
+        if (!entry) continue;
+
+        if (usedChars + entry.length > maxChars) {
+            if (chunks.length === 0) {
+                chunks.push(`${entry.slice(0, Math.max(0, maxChars - 18))}\n... [truncated]`);
+            } else {
+                chunks.push('... [older/remaining AGENT cards truncated]');
+            }
+            break;
+        }
+        chunks.push(entry);
+        usedChars += entry.length + 2;
+    }
+
+    return {
+        cards: agentCards,
+        text: chunks.join('\n\n')
+    };
+}
+
+export function createCanvasToolHandlers(canvasMgr, { onCardWritten } = {}) {
+    return {
+        createTextCard({ content } = {}) {
+            if (!canvasMgr) return { ok: false, error: 'Canvas manager is unavailable.' };
+            if (typeof content !== 'string' || !content.trim()) {
+                return { ok: false, error: 'Validation Error: content must be a non-empty string.' };
+            }
+            const prefixed = ensureAgentPrefix(content);
+            const existingCards = canvasMgr.cards instanceof Map
+                ? canvasMgr.cards
+                : (canvasMgr.exportState?.()?.cards || []);
+            const coords = findFreeStoryboardOrigin(existingCards, 340, 180);
+            const card = canvasMgr.addCard({
+                type: 'text',
+                title: 'AGENT Note',
+                width: 340,
+                height: 180,
+                payload: { content: prefixed },
+                meta: { lastAgentContent: prefixed, userEdited: false },
+                source: {
+                    origin: 'agent',
+                    datasetName: 'Explore',
+                    timestamp: Date.now()
+                },
+                ...coords
+            }, { silent: true });
+
+            if (!card) return { ok: false, error: 'Failed to create text card.' };
+            onCardWritten?.(card);
+            return { ok: true, card_id: card.id };
+        },
+
+        createVegaCard({ title, vega_spec } = {}) {
+            if (!canvasMgr) return { ok: false, error: 'Canvas manager is unavailable.' };
+            const spec = normalizeVegaSpec(vega_spec);
+            if (!spec) {
+                return { ok: false, error: 'Validation Error: vega_spec must be a valid Vega-Lite spec with mark, layer, facet, or concat.' };
+            }
+            const fallbackTitle = typeof spec.title === 'string' ? spec.title : 'Chart';
+            const prefixedTitle = ensureAgentPrefix(title || fallbackTitle);
+            const payload = { spec };
+            if (!Array.isArray(spec.data?.values) || spec.data.values.length === 0) {
+                payload.dataRef = 'active-dataset';
+            }
+            const existingCards = canvasMgr.cards instanceof Map
+                ? canvasMgr.cards
+                : (canvasMgr.exportState?.()?.cards || []);
+            const coords = findFreeStoryboardOrigin(existingCards, 440, 300);
+            const card = canvasMgr.addCard({
+                type: 'vega',
+                title: prefixedTitle,
+                width: 440,
+                height: 300,
+                payload,
+                source: {
+                    origin: 'agent',
+                    datasetName: 'Explore',
+                    timestamp: Date.now()
+                },
+                ...coords
+            }, { silent: true });
+
+            if (!card) return { ok: false, error: 'Failed to create Vega card.' };
+            canvasMgr.refreshCardBadges?.();
+            onCardWritten?.(card);
+            return { ok: true, card_id: card.id };
+        },
+
+        updateTextCard({ card_id, content, mode } = {}) {
+            if (!canvasMgr) return { ok: false, error: 'Canvas manager is unavailable.' };
+            if (typeof card_id !== 'string' || !card_id.trim()) {
+                return { ok: false, error: 'Validation Error: card_id is required.' };
+            }
+            if (typeof content !== 'string' || !content.trim()) {
+                return { ok: false, error: 'Validation Error: content must be a non-empty string.' };
+            }
+            const existing = canvasMgr.cards instanceof Map ? canvasMgr.cards.get(card_id) : null;
+            if (!existing) {
+                return { ok: false, error: `Card '${card_id}' not found on Canvas.` };
+            }
+            if (existing.type !== 'text') {
+                return { ok: false, error: `Card '${card_id}' is not a text card.` };
+            }
+            if (!isAgentCard(existing)) {
+                return { ok: false, error: `Card '${card_id}' does not start with AGENT and cannot be read or modified.` };
+            }
+
+            const safeMode = mode === 'append' ? 'append' : 'replace';
+            const nextContent = safeMode === 'append' ? content.trim() : ensureAgentPrefix(content);
+            const res = canvasMgr.updateCard(card_id, {
+                content: nextContent,
+                mode: safeMode,
+                fromAgent: true
+            });
+            if (!res) return { ok: false, error: `Failed to update card '${card_id}'.` };
+            onCardWritten?.(res.card);
+            return {
+                ok: true,
+                card_id,
+                mode: res.mode,
+                preserved_user_edits: res.mode === 'appended'
+            };
+        }
+    };
+}
+
 /**
  * Coordinates the Table auto-explore strip, background exploration status pill,
  * abort lifecycle, and Canvas storyboard placement.
@@ -239,6 +411,7 @@ export class AutoExploreController {
         this.openSettingsModal = options.openSettingsModal || (() => {});
         this.showToast = options.showToast || (() => {});
         this.onOpenViewLink = options.onOpenViewLink || null;
+        this.isCopilotBusy = options.isCopilotBusy || (() => false);
 
         this.running = false;
         this.abortController = null;
@@ -297,7 +470,7 @@ export class AutoExploreController {
         const openBtn = document.createElement('button');
         openBtn.type = 'button';
         openBtn.className = 'auto-explore-ready-btn';
-        openBtn.innerHTML = '<i class="fa-solid fa-diagram-project" aria-hidden="true"></i> Story ready &rarr; Open Canvas';
+        openBtn.innerHTML = '<i class="fa-solid fa-diagram-project" aria-hidden="true"></i> Exploration ready &rarr; Open Canvas';
         openBtn.addEventListener('click', () => {
             this.clearStatusPill();
             this.switchToView?.('canvas');
@@ -318,6 +491,10 @@ export class AutoExploreController {
 
     async startRun(focusPrompt = '') {
         if (this.running) return null;
+        if (this.isCopilotBusy?.()) {
+            this.showToast?.('Wait for Copilot to finish before running Auto-Explore', 'warning');
+            return null;
+        }
 
         const cfg = this.getAgentConfig?.() || {};
         if (!cfg.hasKey) {
@@ -339,9 +516,18 @@ export class AutoExploreController {
             if (this.running) this.renderRunningPill();
         }, 1000);
 
+        const canvasMgr = this.getCanvasManager?.();
+        const canvasMemory = readAgentCanvasMemory(canvasMgr).text;
+        const writtenCards = [];
+        const canvasTools = createCanvasToolHandlers(canvasMgr, {
+            onCardWritten: (card) => {
+                if (card) writtenCards.push(card);
+            }
+        });
+
         const userQuery = focus
-            ? `Draft a visual data story on the Canvas with focus on: ${focus}. Run targeted SQL and statistical checks, then call publish_canvas_story with 2-4 grounded sections. Each section MUST include a valid Vega-Lite chart (vega_spec using exact schema column names) paired with a concise narrative insight.`
-            : 'Draft a visual data story on the Canvas. Run targeted SQL and statistical checks to uncover 2-4 key patterns, segments, distributions, or anomalies, then call publish_canvas_story with 2-4 sections where each section includes a valid Vega-Lite chart (vega_spec using exact schema column names) plus a concise narrative insight.';
+            ? `Auto-explore the dataset with focus on: ${focus}. Run targeted SQL/statistical checks, then write concise AGENT text notes (create_canvas_text_card) and at least 2 distinct Vega-Lite chart cards (create_canvas_vega_card) onto the Canvas.`
+            : 'Auto-explore the dataset. Run targeted SQL/statistical checks to uncover 2-4 key patterns, segments, distributions, or anomalies, then write concise AGENT text notes (create_canvas_text_card) and at least 2 distinct Vega-Lite chart cards (create_canvas_vega_card) onto the Canvas.';
 
         try {
             const activeSkills = Array.isArray(cfg.activeSkills) && cfg.activeSkills.length > 0
@@ -356,12 +542,14 @@ export class AutoExploreController {
                 apiVersion: cfg.apiVersion,
                 directBrowser: cfg.directBrowser !== false,
                 activeSkills,
-                duckdbEngine: this.getDuckDBEngine?.(),
+                duckdbEngine: this.getDuckDBEngine?.() || cfg.duckdbEngine,
+                canvasTools,
+                canvasMemory,
                 abortSignal: this.abortController.signal,
                 onProgress: ({ step, toolNames }) => {
-                    if (toolNames === 'publish_canvas_story') {
+                    if (toolNames?.includes('create_canvas_')) {
                         this.currentStep = 4;
-                        this.currentLabel = 'Building Canvas storyboard';
+                        this.currentLabel = 'Writing Canvas cards';
                     } else if (step <= 2) {
                         this.currentStep = 2;
                         this.currentLabel = toolNames || 'Querying metrics';
@@ -379,35 +567,18 @@ export class AutoExploreController {
                 return result;
             }
 
-            if (!result?.storyPayload) {
+            if (writtenCards.length === 0) {
                 this.clearStatusPill();
-                this.showToast?.('Auto-explore finished without a storyboard payload', 'warning');
+                this.showToast?.('Auto-Explore finished without creating Canvas cards', 'warning');
                 return result;
             }
 
-            const canvasMgr = this.getCanvasManager?.();
-            if (canvasMgr) {
-                const existingCards = canvasMgr.cards instanceof Map
-                    ? Array.from(canvasMgr.cards.values())
-                    : (canvasMgr.exportState?.()?.cards || []);
-                const layoutItems = computeStoryboardLayout(existingCards, result.storyPayload);
-
-                for (const { cardData, coords } of layoutItems) {
-                    if (cardData.type === 'vega' && cardData.payload?.spec) {
-                        const spec = cardData.payload.spec;
-                        if (!Array.isArray(spec.data?.values) || spec.data.values.length === 0) {
-                            cardData.payload.dataRef = 'active-dataset';
-                        }
-                    }
-                    canvasMgr.addCard({ ...cardData, ...coords }, { silent: true });
-                }
-                canvasMgr.fitAll?.();
-            }
+            canvasMgr?.fitAll?.();
 
             if (!this.userInteractedWithTable) {
                 this.clearStatusPill();
                 this.switchToView?.('canvas');
-                this.showToast?.('Storyboard drafted on Canvas');
+                this.showToast?.('Auto-Explore finished on Canvas');
             } else {
                 this.renderReadyPill();
             }

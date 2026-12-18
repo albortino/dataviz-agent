@@ -321,62 +321,80 @@ export const BROWSER_TOOLS = [
     }
 ];
 
-export const PUBLISH_CANVAS_STORY_TOOL = {
-    type: 'function',
-    function: {
-        name: 'publish_canvas_story',
-        description: 'Publishes a visual data exploration story onto free space on the Canvas storyboard. Must include multiple Vega-Lite charts (at least 2 across sections) paired with concise analytical narratives.',
-        parameters: {
-            type: 'object',
-            properties: {
-                headline: { type: 'string', description: 'Concise overall takeaway headline for the storyboard.' },
-                summary_markdown: { type: 'string', description: 'Executive summary markdown with key metrics and takeaways.' },
-                sections: {
-                    type: 'array',
-                    description: '2-4 ordered visual finding sections. Each analytical section should include a Vega-Lite chart (vega_spec) plus narrative.',
-                    items: {
-                        type: 'object',
-                        properties: {
-                            title: { type: 'string', description: 'Section heading or insight title.' },
-                            narrative: { type: 'string', description: 'Concise markdown narrative explaining the finding with concrete numbers.' },
-                            vega_spec: {
-                                type: 'object',
-                                description: 'Vega-Lite v5 specification object with mark and encoding using exact schema column names (e.g. {"mark":"bar","encoding":{"x":{"field":"category","type":"nominal"},"y":{"aggregate":"sum","field":"revenue","type":"quantitative"}}}). Omit data.values to bind the full active dataset, or include small aggregated data.values from SQL.'
-                            },
-                            vega_specs: {
-                                type: 'array',
-                                description: 'Optional list of additional Vega-Lite specs when a section benefits from multiple charts.',
-                                items: { type: 'object' }
-                            },
-                            view_link: {
-                                type: 'object',
-                                description: 'Optional deep link to open a configured Table or Explorer view.',
-                                properties: {
-                                    targetView: { type: 'string', enum: ['table', 'explorer'] },
-                                    label: { type: 'string' },
-                                    description: { type: 'string' },
-                                    chips: { type: 'array', items: { type: 'string' } },
-                                    intent: { type: 'object' }
-                                },
-                                required: ['targetView', 'label', 'intent']
-                            }
-                        },
-                        required: ['title', 'narrative', 'vega_spec']
+export const CANVAS_EXPLORE_TOOLS = [
+    {
+        type: 'function',
+        function: {
+            name: 'create_canvas_text_card',
+            description: 'Creates a simplified regular text note card on the Canvas prefixed with AGENT. Use for assumptions, key takeaways, hypotheses, or questions.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    content: {
+                        type: 'string',
+                        description: 'Concise markdown note content. Will automatically start with "AGENT:" if not already prefixed.'
                     }
-                }
-            },
-            required: ['headline', 'summary_markdown', 'sections']
+                },
+                required: ['content']
+            }
+        }
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'create_canvas_vega_card',
+            description: 'Creates a standard Vega-Lite chart card on the Canvas with an AGENT-prefixed title.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    title: {
+                        type: 'string',
+                        description: 'Concise chart title. Will automatically start with "AGENT:" if not already prefixed.'
+                    },
+                    vega_spec: {
+                        type: 'object',
+                        description: 'Valid Vega-Lite v5 specification object with mark and encoding using exact schema column names. Omit data.values to bind the active dataset or include small aggregated data.values from SQL.'
+                    }
+                },
+                required: ['title', 'vega_spec']
+            }
+        }
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'update_canvas_text_card',
+            description: 'Updates an existing AGENT-prefixed text note on the Canvas as beliefs evolve. Never overwrites manual user edits (appends safely if the user edited the card).',
+            parameters: {
+                type: 'object',
+                properties: {
+                    card_id: {
+                        type: 'string',
+                        description: 'The id of an existing AGENT text card from Canvas Working Memory.'
+                    },
+                    content: {
+                        type: 'string',
+                        description: 'Updated or appended markdown content.'
+                    },
+                    mode: {
+                        type: 'string',
+                        enum: ['replace', 'append'],
+                        description: 'Use "replace" for unedited AGENT cards, or "append" to add a new note section below existing text.'
+                    }
+                },
+                required: ['card_id', 'content']
+            }
         }
     }
-};
+];
 
 export function getActiveBrowserTools(activeSkills = ['dataviz', 'data-audit']) {
     const hasAudit = activeSkills.includes('data-audit');
-    const hasAutoExplore = activeSkills.includes('auto-explore');
+    const hasExplore = activeSkills.includes('auto-explore') || activeSkills.includes('guided-explore');
     const base = hasAudit
         ? BROWSER_TOOLS
         : BROWSER_TOOLS.filter(t => t.function.name !== 'audit_dataset');
-    return hasAutoExplore ? [...base, PUBLISH_CANVAS_STORY_TOOL] : base;
+    return hasExplore ? [...base, ...CANVAS_EXPLORE_TOOLS] : base;
 }
 
 const ALLOWED_AGG_FUNCS = new Set(['AVG', 'SUM', 'COUNT', 'MIN', 'MAX', 'MEDIAN']);
@@ -749,6 +767,8 @@ export async function runBrowserDirectAgent({
     directBrowser = true,
     activeSkills = ['dataviz', 'data-audit'],
     duckdbEngine,
+    canvasTools = null,
+    canvasMemory = '',
     onProgress,
     abortSignal
 }) {
@@ -758,20 +778,37 @@ export async function runBrowserDirectAgent({
 
     const logs = [];
     const proposals = [];
+    const canvasActions = [];
     if (abortSignal?.aborted) {
-        return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
+        return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, canvasActions, aborted: true };
     }
 
     const url = (baseUrl || '').trim();
     const useServerProxy = (directBrowser === false);
     const cfg = useServerProxy ? null : buildProviderRequestConfig({ apiKey, baseUrl: url, model, apiVersion });
     const isAutoExplore = activeSkills.includes('auto-explore');
+    const isGuidedExplore = activeSkills.includes('guided-explore');
 
     // Retrieve dataset schema and profile
     const schemaList = await duckdbEngine.getSchema();
     const schemaStr = schemaList.map(c => `${c.name}: ${c.type}`).join('\n');
     const rowCount = await duckdbEngine.getRowCount();
     const datasetProfile = await duckdbEngine.summarizeDataset();
+
+    const memoryBlock = canvasMemory
+        ? `\nCANVAS WORKING MEMORY (AGENT CARDS ONLY):\n${canvasMemory}\n- Cards marked [USER EDITED] reflect manual corrections or additions from the user. Treat them as authoritative input and never erase them (update_canvas_text_card appends safely when a card was user-edited).\n`
+        : '';
+
+    let modeInstructions = '- Present direct, concise answers without redundant filler text.';
+    if (isAutoExplore) {
+        modeInstructions = '- AUTO-EXPLORE MODE: Run targeted SQL/statistical checks to uncover 2-4 distinct key patterns, segments, distributions, or relationships. Write concise takeaways using `create_canvas_text_card` (starting with `AGENT:`) and create at least 2 distinct Vega-Lite charts using `create_canvas_vega_card` (titles starting with `AGENT:`, `mark` and `encoding` using exact Schema column names; omit `data.values` to bind the active dataset or include small aggregated `data.values` from SQL).';
+    } else if (isGuidedExplore) {
+        modeInstructions = `- GUIDED EXPLORE MODE (Hypothesis-driven, concise, decisive):
+  1. BREVITY: Keep every chat message short (2-4 lines max, or brief bullets). Never repeat the schema or write long explanations.
+  2. CHECK & CONFIRM ONCE: When the user states a question, hypothesis, or "explore freely", run quick SQL checks on the data, state your brief understanding and what you plan to plot in 2-3 lines, and ask if you understood everything correctly (plus at most 1-2 real ambiguities if needed). Do NOT loop endlessly on questions.
+  3. DECISIVE PLOTTING: Once the user confirms, clarifies, or gives enough direction (or says "continue"/"yes"), explicitly state that you have enough and are plotting now (e.g. "Got it — I have enough now, plotting this on the Canvas."), immediately run any remaining SQL checks and call \`create_canvas_vega_card\` + \`create_canvas_text_card\` / \`update_canvas_text_card\` in this turn, then give a 2-3 line summary + optional next angle.
+  4. CANVAS MEMORY: Read Canvas Working Memory (AGENT cards) and treat [USER EDITED] cards as authoritative input.`;
+    }
 
     const systemPrompt = `You are a concise, highly efficient data analyst AI running in direct browser execution mode.
 Dataset size: ${rowCount.toLocaleString()} total rows.
@@ -780,19 +817,19 @@ ${schemaStr}
 
 FULL DATASET PROFILE & PRE-COMPUTED METRICS:
 ${datasetProfile}
-
+${memoryBlock}
 ABOUT THIS WORKBENCH & VISUALIZATION ENVIRONMENT:
 - The user is working in a 4-view Data Workbench:
   1. Table: interactive ranked tabular explorer (sort, filter, group, derived columns).
   2. Explorer: drag-and-drop visual chart builder for dimensions and measures.
   3. Charts: declarative charting engines (Vega-Lite, Sankey, Mermaid, Particles).
-  4. Canvas: spatial storyboard pinboard for markdown notes, charts, and deep links back to Table/Explorer.
+  4. Canvas: spatial pinboard for regular text notes, charts, and shared AGENT working memory.
 - Analytical queries run directly on the full dataset using DuckDB-Wasm (table 'dataset').
 - When generating Vega-Lite charts, provide a complete specification without hardcoding all dataset rows in data.values; the workbench binds the active dataset automatically.
 - For flow diagrams or process topologies, generate a Mermaid diagram in a \`\`\`mermaid ... \`\`\` code block.
 - You are running in direct browser mode without Python backend access. Do not call execute_python_code or write Python scripts.
 - DATASET MODIFICATIONS: If the user asks to derive a new column, invoke \`propose_column(column_name, sql_expression, description)\` to preview and confirm safely.
-${isAutoExplore ? '- AUTO-EXPLORE / DRAFT STORY MODE: Run targeted SQL/statistical checks to uncover 2-4 distinct key patterns, segments, distributions, or relationships, then conclude by calling `publish_canvas_story`. Your story MUST include at least 2 distinct Vega-Lite charts (`vega_spec` with `mark`, `encoding`, and exact column names from the Schema above; omit `data.values` to bind the active dataset or include small aggregated `data.values` from your SQL results) paired with concise grounded narratives and optional `view_link` deep links.' : '- Present direct, concise answers without redundant filler text.'}`;
+${modeInstructions}`;
 
     let messages = [];
     if (Array.isArray(inputMessages) && inputMessages.length > 0) {
@@ -812,8 +849,8 @@ ${isAutoExplore ? '- AUTO-EXPLORE / DRAFT STORY MODE: Run targeted SQL/statistic
 
     const tools = getActiveBrowserTools(activeSkills);
     const maxSteps = 10;
-    let storyPayload = null;
-    let publishChartNudgeSent = false;
+    let vegaCardsCreated = 0;
+    let autoChartNudgeSent = false;
     let lastToolCallKey = null;
     const toolCallCounts = new Map();
 
@@ -827,11 +864,10 @@ ${isAutoExplore ? '- AUTO-EXPLORE / DRAFT STORY MODE: Run targeted SQL/statistic
 
     for (let step = 0; step < maxSteps; step++) {
         if (abortSignal?.aborted) {
-            return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
+            return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, canvasActions, aborted: true };
         }
 
         const isLastStep = (step === maxSteps - 1);
-        const forcePublish = isLastStep && isAutoExplore && !storyPayload;
 
         let msg;
         if (useServerProxy) {
@@ -844,10 +880,7 @@ ${isAutoExplore ? '- AUTO-EXPLORE / DRAFT STORY MODE: Run targeted SQL/statistic
                 model: model || undefined,
                 api_version: apiVersion || undefined
             };
-            if (forcePublish) {
-                proxyBody.tools = [PUBLISH_CANVAS_STORY_TOOL];
-                proxyBody.tool_choice = { type: 'function', function: { name: 'publish_canvas_story' } };
-            } else if (!isLastStep) {
+            if (!isLastStep) {
                 proxyBody.tools = tools;
                 proxyBody.tool_choice = 'auto';
             }
@@ -861,7 +894,7 @@ ${isAutoExplore ? '- AUTO-EXPLORE / DRAFT STORY MODE: Run targeted SQL/statistic
                 timeoutMs: REQUEST_TIMEOUT_MS
             });
             if (res.aborted) {
-                return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
+                return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, canvasActions, aborted: true };
             }
             msg = res.data?.message;
         } else {
@@ -875,10 +908,7 @@ ${isAutoExplore ? '- AUTO-EXPLORE / DRAFT STORY MODE: Run targeted SQL/statistic
                     ...(anthropicPayload.system ? { system: anthropicPayload.system } : {}),
                     messages: anthropicPayload.messages
                 };
-                if (forcePublish) {
-                    requestBody.tools = toAnthropicTools([PUBLISH_CANVAS_STORY_TOOL]);
-                    requestBody.tool_choice = toAnthropicToolChoice({ type: 'function', function: { name: 'publish_canvas_story' } });
-                } else if (!isLastStep) {
+                if (!isLastStep) {
                     requestBody.tools = toAnthropicTools(tools);
                     requestBody.tool_choice = toAnthropicToolChoice('auto');
                 }
@@ -888,10 +918,7 @@ ${isAutoExplore ? '- AUTO-EXPLORE / DRAFT STORY MODE: Run targeted SQL/statistic
                     messages,
                     temperature: 0.1
                 };
-                if (forcePublish) {
-                    requestBody.tools = [PUBLISH_CANVAS_STORY_TOOL];
-                    requestBody.tool_choice = { type: 'function', function: { name: 'publish_canvas_story' } };
-                } else if (!isLastStep) {
+                if (!isLastStep) {
                     requestBody.tools = tools;
                     requestBody.tool_choice = 'auto';
                 }
@@ -906,7 +933,7 @@ ${isAutoExplore ? '- AUTO-EXPLORE / DRAFT STORY MODE: Run targeted SQL/statistic
                 timeoutMs: REQUEST_TIMEOUT_MS
             });
             if (res.aborted) {
-                return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
+                return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, canvasActions, aborted: true };
             }
 
             msg = cfg.provider === 'anthropic'
@@ -917,7 +944,7 @@ ${isAutoExplore ? '- AUTO-EXPLORE / DRAFT STORY MODE: Run targeted SQL/statistic
             throw new Error('LLM returned an empty or invalid response.');
         }
 
-        if (msg.tool_calls && msg.tool_calls.length > 0 && (!isLastStep || forcePublish)) {
+        if (msg.tool_calls && msg.tool_calls.length > 0 && !isLastStep) {
             messages.push({
                 role: 'assistant',
                 content: msg.content || null,
@@ -931,7 +958,7 @@ ${isAutoExplore ? '- AUTO-EXPLORE / DRAFT STORY MODE: Run targeted SQL/statistic
 
             for (const tc of msg.tool_calls) {
                 if (abortSignal?.aborted) {
-                    return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, storyPayload: null, aborted: true };
+                    return { status: 'aborted', answer: '', logs, images: [], code_blocks: [], df_head: [], proposals, canvasActions, aborted: true };
                 }
 
                 const funcName = tc.function.name;
@@ -942,65 +969,35 @@ ${isAutoExplore ? '- AUTO-EXPLORE / DRAFT STORY MODE: Run targeted SQL/statistic
                     funcArgs = {};
                 }
 
-                if (funcName === 'publish_canvas_story') {
-                    const hasValidSections = Array.isArray(funcArgs?.sections);
-                    if (!hasValidSections && !isLastStep) {
-                        const errMsg = 'Validation Error: publish_canvas_story requires a sections array.';
-                        logs.push(`Step ${step + 1} [Canvas]: ${errMsg}`);
-                        messages.push({ role: 'tool', tool_call_id: tc.id, content: errMsg });
-                        continue;
+                if (
+                    funcName === 'create_canvas_text_card' ||
+                    funcName === 'create_canvas_vega_card' ||
+                    funcName === 'update_canvas_text_card'
+                ) {
+                    let toolResult;
+                    if (!canvasTools) {
+                        toolResult = { ok: false, error: 'Canvas tools are unavailable in this context.' };
+                    } else if (funcName === 'create_canvas_text_card') {
+                        toolResult = await canvasTools.createTextCard(funcArgs);
+                    } else if (funcName === 'create_canvas_vega_card') {
+                        toolResult = await canvasTools.createVegaCard(funcArgs);
+                    } else {
+                        toolResult = await canvasTools.updateTextCard(funcArgs);
                     }
-                    const normalizedSections = (hasValidSections ? funcArgs.sections : []).map((sec) => {
-                        if (!sec || typeof sec !== 'object') return sec;
-                        const copy = { ...sec };
-                        if (typeof copy.vega_spec === 'string') {
-                            try { copy.vega_spec = JSON.parse(copy.vega_spec); } catch { /* keep raw */ }
-                        }
-                        if (Array.isArray(copy.vega_specs)) {
-                            copy.vega_specs = copy.vega_specs.map((s) => {
-                                if (typeof s === 'string') {
-                                    try { return JSON.parse(s); } catch { return null; }
-                                }
-                                return s;
-                            }).filter(Boolean);
-                        }
-                        return copy;
+
+                    if (toolResult?.ok) {
+                        if (funcName === 'create_canvas_vega_card') vegaCardsCreated += 1;
+                        canvasActions.push({ tool: funcName, ...toolResult });
+                        onProgress?.({ step: step + 1, toolNames: funcName, canvasAction: toolResult });
+                    }
+                    const outStr = JSON.stringify(toolResult);
+                    logs.push(`Step ${step + 1} [Canvas]: ${funcName} -> ${outStr.slice(0, 240)}`);
+                    messages.push({
+                        role: 'tool',
+                        tool_call_id: tc.id,
+                        content: outStr
                     });
-                    const countValidSpec = (s) => Boolean(s && typeof s === 'object' && (s.mark || s.layer || s.facet || s.hconcat || s.vconcat || s.concat));
-                    const totalCharts = normalizedSections.reduce((acc, sec) => {
-                        if (!sec || typeof sec !== 'object') return acc;
-                        const single = countValidSpec(sec.vega_spec) ? 1 : 0;
-                        const multi = Array.isArray(sec.vega_specs) ? sec.vega_specs.filter(countValidSpec).length : 0;
-                        return acc + single + multi;
-                    }, 0);
-                    if (totalCharts < 2 && !isLastStep && !publishChartNudgeSent) {
-                        publishChartNudgeSent = true;
-                        const errMsg = `Validation Error: publish_canvas_story included only ${totalCharts} valid chart(s). Include at least 2 distinct Vega-Lite charts (vega_spec objects with mark and encoding using exact schema column names) across your sections, then call publish_canvas_story again.`;
-                        logs.push(`Step ${step + 1} [Canvas]: ${errMsg}`);
-                        messages.push({ role: 'tool', tool_call_id: tc.id, content: errMsg });
-                        continue;
-                    }
-                    storyPayload = {
-                        headline: String(funcArgs?.headline || 'Dataset Exploration Story'),
-                        summary_markdown: String(funcArgs?.summary_markdown || ''),
-                        sections: normalizedSections
-                    };
-                    logs.push(`Step ${step + 1} [Canvas]: publish_canvas_story(${storyPayload.sections.length} sections, ${totalCharts} charts)`);
-                    if (onProgress) {
-                        onProgress({ step: step + 1, toolNames: 'publish_canvas_story', storyPayload });
-                    }
-                    const dfHead = await loadDfHead();
-                    return {
-                        status: 'completed',
-                        answer: msg.content || storyPayload.summary_markdown || storyPayload.headline,
-                        logs,
-                        images: [],
-                        code_blocks: [],
-                        df_head: dfHead,
-                        proposals,
-                        storyPayload,
-                        aborted: false
-                    };
+                    continue;
                 }
 
                 const callKey = `${funcName}:${stableStringify(funcArgs)}`;
@@ -1037,6 +1034,15 @@ ${isAutoExplore ? '- AUTO-EXPLORE / DRAFT STORY MODE: Run targeted SQL/statistic
                 });
             }
         } else {
+            if (isAutoExplore && vegaCardsCreated < 2 && !isLastStep && !autoChartNudgeSent) {
+                autoChartNudgeSent = true;
+                messages.push({ role: 'assistant', content: msg.content || '' });
+                messages.push({
+                    role: 'user',
+                    content: `You created only ${vegaCardsCreated} Vega-Lite chart card(s) on Canvas so far. Call create_canvas_vega_card to add at least ${2 - vegaCardsCreated} more distinct Vega-Lite chart card(s) (using exact schema column names) and concise AGENT text notes before finishing.`
+                });
+                continue;
+            }
             const rawAnswer = msg.content || 'Analysis complete.';
             logs.push(`Step ${step + 1} [Answer]: ${rawAnswer.slice(0, 200)}...`);
             const dfHead = await loadDfHead();
@@ -1049,7 +1055,7 @@ ${isAutoExplore ? '- AUTO-EXPLORE / DRAFT STORY MODE: Run targeted SQL/statistic
                 code_blocks: [],
                 df_head: dfHead,
                 proposals: proposals,
-                storyPayload,
+                canvasActions,
                 aborted: false
             };
         }

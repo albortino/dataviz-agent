@@ -542,7 +542,7 @@ body>header,
    ========================================================================== */
 
 .button,
-button:not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn):not(.card-action-btn) {
+button:not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn):not(.card-action-btn):not(.chat-action-item) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -562,12 +562,12 @@ button:not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):n
     white-space: nowrap;
 }
 
-button:not(.button):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn):not(.card-action-btn) {
+button:not(.button):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn):not(.card-action-btn):not(.chat-action-item) {
     height: var(--h-sm);
 }
 
 .button:hover:not(.primary):not(.ai-action-btn),
-button:not(.primary):not(.ai-action-btn):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn):not(.card-action-btn):hover {
+button:not(.primary):not(.ai-action-btn):not(.dropdown-item):not(.sidebar-format-btn):not(.sidebar-collapse-btn):not(.inspector-nav-tab):not(.route-segmented-btn):not(.set-data-tab-btn):not(.copilot-header-btn):not(#header-brand):not(.canvas-toast-action):not(.auto-explore-dismiss-btn):not(.tutorial-skip-btn):not(.chat-tool-btn):not(.card-action-btn):not(.chat-action-item):hover {
     background: #ffffff;
     border-color: var(--c-border-strong);
     color: var(--c-ink);

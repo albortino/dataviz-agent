@@ -6,6 +6,7 @@
 
 import { AGENT_SKILLS_STORAGE_KEY, fetchAgentSkills, getActiveSkills, setActiveSkills, renderSkillsModal } from './agent-skills.js';
 import { validateBrowserDirectConnection, runBrowserDirectAgent, executeBrowserTool } from './browser-agent.js';
+import { readAgentCanvasMemory, createCanvasToolHandlers } from './auto-explore.js';
 import { getLlmConfig } from './settings.js';
 import { copyToClipboard, escapeHtml, extractCodeFence, extractStandaloneSvg, isInternalColumn } from './studio-utils.js';
 import {
@@ -17,6 +18,14 @@ import {
 } from './storage-db.js';
 
 export const CHAT_STORAGE_KEY = 'ai_agent_chat_history_v1';
+
+export const AGENT_ACTIONS = [
+    { id: 'auto-explore', label: 'Auto-Explore', icon: 'fa-wand-magic-sparkles', kind: 'auto-explore', description: 'One-click analysis that writes AGENT notes and Vega charts to Canvas' },
+    { id: 'guided-explore', label: 'Guided Explore', icon: 'fa-compass', kind: 'guided-explore', description: 'Hypothesis-driven back-and-forth exploration using Canvas memory' },
+    { id: 'summarize', label: 'Summarize dataset', icon: 'fa-chart-pie', prompt: 'Summarize this dataset: row count, key columns, and top distributions', description: 'Overview of row count, columns, and key distributions' },
+    { id: 'audit', label: 'Data quality audit', icon: 'fa-magnifying-glass-chart', prompt: 'Audit this data: check for missing values, unexpected outliers, or skewed distributions', description: 'Check for missing values, outliers, and skewed distributions' },
+    { id: 'recommend-charts', label: 'Recommend best charts', icon: 'fa-chart-line', prompt: 'Recommend the top 3 most insightful visualizations for this dataset', description: 'Suggest the top 3 visualizations for this dataset' }
+];
 
 function hasInlineVegaValues(vegaSpec) {
     if (!vegaSpec) return false;
@@ -94,10 +103,16 @@ export class AgentManager {
         this.onOpenMermaid = options.onOpenMermaid || (() => { });
         this.onOpenVega = options.onOpenVega || (() => { });
         this.onStartAutoExplore = options.onStartAutoExplore || null;
+        this.getCanvasManager = options.getCanvasManager || null;
+        this.onSwitchToCanvas = options.onSwitchToCanvas || null;
+        this.isAutoExploreRunning = options.isAutoExploreRunning || null;
         this.onOpenInspector = typeof options.onOpenInspector === 'function' ? options.onOpenInspector : null;
         this.onCloseInspector = typeof options.onCloseInspector === 'function' ? options.onCloseInspector : null;
         this.onApplyColumn = typeof options.onApplyColumn === 'function' ? options.onApplyColumn : null;
         this.agentAvailable = false;
+        this.isChatBusy = false;
+        this.guidedExploreActive = false;
+        this.guidedCanvasSwitched = false;
         this.activeModel = 'Unknown';
         this._chatHistoryCache = null;
         this.currentChatId = 'default';
@@ -123,7 +138,9 @@ export class AgentManager {
         this.dataCountBadge = document.getElementById('agent-data-count-badge');
         this.errorMessage = '';
         this.skillsBtn = document.getElementById('agent-skills-btn');
-        this.draftStoryBtn = document.getElementById('agent-draft-story-btn');
+        this.actionsBtn = document.getElementById('agent-actions-btn');
+        this.actionsLabel = document.getElementById('agent-actions-label');
+        this.actionsMenu = document.getElementById('agent-actions-menu');
         this.skillsLabel = document.getElementById('agent-skills-label');
         this.skillsList = document.getElementById('agent-skills-list');
         this.skillsConfirmBtn = document.getElementById('confirm-agent-skills-btn');
@@ -372,12 +389,134 @@ export class AgentManager {
     }
 
     setChatBusy(isBusy) {
+        this.isChatBusy = Boolean(isBusy);
         if (this.chatInput) this.chatInput.disabled = isBusy;
         if (this.sendBtn) this.sendBtn.disabled = isBusy;
         if (!isBusy) {
             if (this.chatInput) this.chatInput.focus();
             this.scrollChatToBottom();
         }
+    }
+
+    syncGuidedModeUI() {
+        if (this.actionsBtn) {
+            this.actionsBtn.classList.toggle('is-active', this.guidedExploreActive);
+            this.actionsBtn.title = this.guidedExploreActive
+                ? 'Guided Explore active — click to switch action or None'
+                : 'Select an agent action';
+            const icon = this.actionsBtn.querySelector('i:first-child');
+            if (icon) {
+                icon.className = this.guidedExploreActive ? 'fa-solid fa-compass' : 'fa-solid fa-bolt';
+            }
+        }
+        if (this.actionsLabel) {
+            this.actionsLabel.textContent = this.guidedExploreActive ? 'Guided Explore' : 'Actions';
+        }
+        this.renderActionsMenu();
+    }
+
+    renderActionsMenu() {
+        if (!this.actionsMenu) return;
+        const noneSelected = !this.guidedExploreActive;
+        const itemsHtml = [
+            `<button type="button" class="chat-action-item ${noneSelected ? 'is-selected' : ''}" role="menuitem" data-action-id="none" title="Standard Q&amp;A chat without Canvas exploration mode">
+                <i class="fa-regular fa-comment action-item-icon" aria-hidden="true"></i>
+                <span>None (Regular chat)</span>
+                ${noneSelected ? '<i class="fa-solid fa-check action-item-check" aria-hidden="true"></i>' : ''}
+            </button>`,
+            '<div class="chat-action-divider" role="separator"></div>',
+            ...AGENT_ACTIONS.map(a => {
+                const isSelected = a.id === 'guided-explore' && this.guidedExploreActive;
+                return `<button type="button" class="chat-action-item ${isSelected ? 'is-selected' : ''}" role="menuitem" data-action-id="${escapeHtml(a.id)}" title="${escapeHtml(a.description)}">
+                    <i class="fa-solid ${escapeHtml(a.icon)} action-item-icon" aria-hidden="true"></i>
+                    <span>${escapeHtml(a.label)}</span>
+                    ${isSelected ? '<i class="fa-solid fa-check action-item-check" aria-hidden="true"></i>' : ''}
+                </button>`;
+            })
+        ];
+        this.actionsMenu.innerHTML = itemsHtml.join('');
+    }
+
+    toggleActionsMenu(forceOpen = null) {
+        if (!this.actionsMenu || !this.actionsBtn) return;
+        const open = forceOpen !== null ? forceOpen : this.actionsMenu.classList.contains('hidden');
+        if (open) this.renderActionsMenu();
+        this.actionsMenu.classList.toggle('hidden', !open);
+        this.actionsBtn.setAttribute('aria-expanded', String(open));
+    }
+
+    runAgentAction(actionId) {
+        if (actionId === 'none') {
+            this.exitGuidedExplore();
+            this.chatInput?.focus();
+            return;
+        }
+        const action = AGENT_ACTIONS.find(a => a.id === actionId);
+        if (!action) return;
+
+        const typedPrompt = this.chatInput?.value?.trim() || '';
+        if (action.kind === 'auto-explore') {
+            if (this.chatInput && typedPrompt) this.chatInput.value = '';
+            this.onStartAutoExplore?.(typedPrompt);
+            return;
+        }
+        if (action.kind === 'guided-explore') {
+            if (this.chatInput && typedPrompt) this.chatInput.value = '';
+            this.startGuidedExplore(typedPrompt);
+            return;
+        }
+        if (action.prompt) {
+            if (this.guidedExploreActive) this.exitGuidedExplore();
+            if (this.chatInput) this.chatInput.value = '';
+            this.handleSend(action.prompt);
+        }
+    }
+
+    exitGuidedExplore() {
+        this.guidedExploreActive = false;
+        this.guidedCanvasSwitched = false;
+        this.syncGuidedModeUI();
+    }
+
+    appendSystemNotice(text) {
+        if (!this.messagesContainer) return;
+        const notice = document.createElement('div');
+        notice.className = 'message agent';
+        const wrap = document.createElement('div');
+        wrap.className = 'markdown-content';
+        const p = document.createElement('p');
+        p.textContent = text;
+        wrap.appendChild(p);
+        notice.appendChild(wrap);
+        this.messagesContainer.appendChild(notice);
+        this.scrollChatToBottom();
+    }
+
+    startGuidedExplore(initialPrompt = '') {
+        if (this.isChatBusy) return;
+        if (this.isAutoExploreRunning?.()) {
+            this.appendSystemNotice('Auto-Explore is currently running. Wait for it to finish or cancel it first.');
+            return;
+        }
+        if (!this.hasAvailableLlm()) {
+            this.onStartAutoExplore?.('');
+            return;
+        }
+        this.guidedExploreActive = true;
+        this.guidedCanvasSwitched = false;
+        this.syncGuidedModeUI();
+
+        const focus = String(initialPrompt || '').trim();
+        if (!focus) {
+            const openingQuestion = "What would you like to analyze, or what hypothesis do you want to test? (Or reply 'explore freely' to let me propose an angle.)";
+            this.appendSystemNotice(openingQuestion);
+            const history = this.getChatHistory();
+            history.push({ role: 'agent', content: openingQuestion, timestamp: Date.now() });
+            this.saveChatHistory(history);
+            this.chatInput?.focus();
+            return;
+        }
+        this.handleSend(focus);
     }
 
     getWelcomeMessageHtml() {
@@ -405,21 +544,14 @@ export class AgentManager {
                 Ask questions about your data, generate interactive charts, or inspect statistics. Click a starter or type below:
             </p>
             <div class="agent-prompt-chips">
-                <button type="button" class="agent-prompt-chip agent-starter-btn" data-action="auto-explore">
-                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i><span>Draft Story (Auto-Explore)</span>
-                </button>
-                <button type="button" class="agent-prompt-chip" data-prompt="Summarize this dataset: row count, key columns, and top distributions">
-                    <i class="fa-solid fa-chart-pie"></i><span>Summarize dataset</span>
-                </button>
-                <button type="button" class="agent-prompt-chip" data-prompt="Audit this data: check for missing values, unexpected outliers, or skewed distributions">
-                    <i class="fa-solid fa-magnifying-glass-chart"></i><span>Data quality audit</span>
-                </button>
-                <button type="button" class="agent-prompt-chip" data-prompt="Recommend the top 3 most insightful visualizations for this dataset">
-                    <i class="fa-solid fa-chart-line"></i><span>Recommend best charts</span>
-                </button>
-                <button type="button" class="agent-prompt-chip" data-prompt="Calculate correlation between numeric columns and explain the strongest patterns">
-                    <i class="fa-solid fa-diagram-project"></i><span>Explain correlations</span>
-                </button>
+                ${AGENT_ACTIONS.map(a => a.kind
+                    ? `<button type="button" class="agent-prompt-chip agent-starter-btn" data-action="${escapeHtml(a.kind)}" title="${escapeHtml(a.description)}">
+                        <i class="fa-solid ${escapeHtml(a.icon)}" aria-hidden="true"></i><span>${escapeHtml(a.label)}</span>
+                    </button>`
+                    : `<button type="button" class="agent-prompt-chip" data-prompt="${escapeHtml(a.prompt)}" title="${escapeHtml(a.description)}">
+                        <i class="fa-solid ${escapeHtml(a.icon)}" aria-hidden="true"></i><span>${escapeHtml(a.label)}</span>
+                    </button>`
+                ).join('')}
             </div>
         </div>
         `;
@@ -1299,9 +1431,14 @@ plt.show()`;
     }
 
 
-    async handleSend() {
-        const text = this.chatInput?.value?.trim();
-        if (!text || this.chatInput.disabled) return;
+    async handleSend(overrideText = null) {
+        const hasOverride = typeof overrideText === 'string' && overrideText.trim().length > 0;
+        const text = hasOverride ? overrideText.trim() : this.chatInput?.value?.trim();
+        if (!text || this.chatInput?.disabled || this.isChatBusy) return;
+        if (this.isAutoExploreRunning?.()) {
+            this.appendSystemNotice('Auto-Explore is currently running on the Canvas. Please wait for it to finish or cancel it first.');
+            return;
+        }
 
         const data = this.getData() || [];
 
@@ -1318,7 +1455,9 @@ plt.show()`;
         this.messagesContainer.appendChild(agentMsg);
         this.scrollChatToBottom();
 
-        this.chatInput.value = '';
+        if (!hasOverride && this.chatInput) {
+            this.chatInput.value = '';
+        }
         this.setChatBusy(true);
 
         const history = this.getChatHistory();
@@ -1343,12 +1482,12 @@ plt.show()`;
         const model = rawModel || undefined;
         const apiVersion = rawApiVersion || undefined;
 
-        // Client-side quick response check & SQL execution via DuckDB-Wasm
+        // Client-side quick response check & SQL execution via DuckDB-Wasm (skipped in Guided Explore)
         const lowerText = text.toLowerCase().trim();
         let clientAnswer = null;
         let clientLog = null;
 
-        if (/^select\s+/i.test(lowerText) && window.duckdbEngine && window.duckdbEngine.isReady()) {
+        if (!this.guidedExploreActive && /^select\s+/i.test(lowerText) && window.duckdbEngine && window.duckdbEngine.isReady()) {
             try {
                 const rows = await window.duckdbEngine.queryRows(text.trim(), 25);
                 if (rows && rows.length > 0) {
@@ -1426,14 +1565,33 @@ plt.show()`;
             let collectedProposals = [];
             let collectedPlots = [];
 
-            if (isDirectBrowser) {
-                if (!apiKey && (!baseUrl || (!baseUrl.includes('localhost') && !baseUrl.includes('127.0.0.1')))) {
+            if (isDirectBrowser || this.guidedExploreActive) {
+                if (isDirectBrowser && !apiKey && (!baseUrl || (!baseUrl.includes('localhost') && !baseUrl.includes('127.0.0.1')))) {
                     this.renderNoApiKeyNotice(agentMsg);
                     this.setChatBusy(false);
                     return;
                 }
 
-                agentMsg.innerHTML = '<div class="chat-analyzing-indicator"><i class="fa-solid fa-spinner fa-spin text-primary-icon"></i><span>Connecting directly to LLM from browser...</span></div>';
+                const baseSkills = this.allSkills.length ? getActiveSkills(this.allSkills) : ['dataviz', 'data-audit'];
+                const activeSkills = this.guidedExploreActive
+                    ? [...new Set([...baseSkills, 'guided-explore'])]
+                    : (this.allSkills.length ? baseSkills : undefined);
+                const canvasMgr = this.guidedExploreActive ? this.getCanvasManager?.() : null;
+                const canvasMemory = (this.guidedExploreActive && canvasMgr)
+                    ? readAgentCanvasMemory(canvasMgr).text
+                    : '';
+                const canvasTools = (this.guidedExploreActive && canvasMgr)
+                    ? createCanvasToolHandlers(canvasMgr, {
+                        onCardWritten: () => {
+                            if (!this.guidedCanvasSwitched) {
+                                this.guidedCanvasSwitched = true;
+                                this.onSwitchToCanvas?.();
+                            }
+                        }
+                    })
+                    : null;
+
+                agentMsg.innerHTML = `<div class="chat-analyzing-indicator"><i class="fa-solid fa-spinner fa-spin text-primary-icon"></i><span>${this.guidedExploreActive ? 'Guided Explore inspecting data & Canvas memory...' : 'Connecting directly to LLM from browser...'}</span></div>`;
                 this.scrollChatToBottom();
 
                 result = await runBrowserDirectAgent({
@@ -1443,10 +1601,13 @@ plt.show()`;
                     baseUrl,
                     model,
                     apiVersion,
-                    activeSkills: this.allSkills.length ? getActiveSkills(this.allSkills) : undefined,
+                    directBrowser: isDirectBrowser,
+                    activeSkills,
                     duckdbEngine: window.duckdbEngine,
+                    canvasTools,
+                    canvasMemory,
                     onProgress: ({ step, toolNames }) => {
-                        agentMsg.innerHTML = `<div class="chat-analyzing-indicator"><i class="fa-solid fa-bolt text-primary-icon"></i><span>[Step ${step}] Executing in-browser query (${escapeHtml(toolNames)})...</span></div>`;
+                        agentMsg.innerHTML = `<div class="chat-analyzing-indicator"><i class="fa-solid fa-bolt text-primary-icon"></i><span>[Step ${step}] Executing (${escapeHtml(toolNames)})...</span></div>`;
                         this.scrollChatToBottom();
                     }
                 });
@@ -1780,7 +1941,11 @@ plt.show()`;
             this.messagesContainer.addEventListener('click', (e) => {
                 const starterBtn = e.target.closest('.agent-starter-btn');
                 if (starterBtn) {
-                    this.onStartAutoExplore?.();
+                    if (starterBtn.dataset.action === 'guided-explore') {
+                        this.startGuidedExplore();
+                    } else {
+                        this.onStartAutoExplore?.();
+                    }
                     return;
                 }
 
@@ -1863,11 +2028,34 @@ plt.show()`;
         }
 
         if (this.skillsBtn) this.skillsBtn.addEventListener('click', () => this.openSkillsModal());
-        if (this.draftStoryBtn) {
-            this.draftStoryBtn.addEventListener('click', () => {
-                const prompt = this.chatInput?.value?.trim() || '';
-                if (this.chatInput && prompt) this.chatInput.value = '';
-                this.onStartAutoExplore?.(prompt);
+        this.renderActionsMenu();
+        if (this.actionsBtn) {
+            this.actionsBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                this.toggleActionsMenu();
+            });
+        }
+        if (this.actionsMenu) {
+            this.actionsMenu.addEventListener('click', (e) => {
+                const item = e.target.closest('.chat-action-item');
+                if (!item) return;
+                e.stopPropagation();
+                this.toggleActionsMenu(false);
+                this.runAgentAction(item.dataset.actionId);
+            });
+        }
+        if (typeof document.addEventListener === 'function') {
+            document.addEventListener('click', (e) => {
+                if (this.actionsMenu && !this.actionsMenu.classList.contains('hidden')) {
+                    if (!e.target.closest('.chat-actions-dropdown')) {
+                        this.toggleActionsMenu(false);
+                    }
+                }
+            });
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && this.actionsMenu && !this.actionsMenu.classList.contains('hidden')) {
+                    this.toggleActionsMenu(false);
+                }
             });
         }
         if (this.skillsConfirmBtn) this.skillsConfirmBtn.addEventListener('click', () => this.closeSkillsModal(true));
@@ -1923,6 +2111,7 @@ plt.show()`;
     }
 
     async startNewChat() {
+        this.exitGuidedExplore();
         const newId = `chat_${Date.now()}`;
         this.currentChatId = newId;
         try {
@@ -1944,6 +2133,7 @@ plt.show()`;
 
     async switchChat(chatId) {
         if (!chatId) return;
+        this.exitGuidedExplore();
         this.currentChatId = chatId;
         try {
             localStorage.setItem('ai_agent_active_chat_id', chatId);

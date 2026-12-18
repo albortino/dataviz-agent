@@ -6,7 +6,94 @@
 import { duckdbEngine, tableToObjects } from './duckdb-engine.js';
 import { isInternalColumn } from './studio-utils.js';
 
-export const detectType = (value) => {
+const CURRENCY_OR_PCT_START = /^[$€£¥₹%]/;
+const CURRENCY_OR_PCT_END = /[$€£¥₹%]$/;
+
+/**
+ * Strictly parse a numeric value. Rejects mixed alphanumeric strings (e.g. `product_1`),
+ * multi-hyphen tokens, and IP/version strings (e.g. `192.168.1.1`, `v2.1`), while supporting
+ * both `.` and `,` decimal separators and common currency/percent formatting.
+ */
+export const parseNumericValue = (value, decimalSeparator = 'auto') => {
+    if (value === null || value === undefined || typeof value === 'boolean') return null;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+
+    let s = String(value).trim();
+    if (!s) return null;
+
+    let sign = '';
+    if (s[0] === '+' || s[0] === '-') {
+        sign = s[0];
+        s = s.slice(1).trimStart();
+    }
+
+    let strippedLeadingSymbol = false;
+    if (CURRENCY_OR_PCT_START.test(s)) {
+        strippedLeadingSymbol = true;
+        s = s.slice(1).trimStart();
+        if (!sign && (s[0] === '+' || s[0] === '-')) {
+            sign = s[0];
+            s = s.slice(1).trimStart();
+        }
+    }
+    if (!strippedLeadingSymbol && CURRENCY_OR_PCT_END.test(s)) {
+        s = s.slice(0, -1).trimEnd();
+    }
+    if (!s) return null;
+
+    s = s.replace(/[\u00A0\u202F]/g, ' ');
+    if (s.includes(' ')) {
+        if (!/^\d{1,3}(?: \d{3})+(?:[.,]\d+)?(?:[eE][+-]?\d+)?$/.test(s)) return null;
+        s = s.replace(/ /g, '');
+    }
+
+    let normalized = null;
+    if (decimalSeparator === '.') {
+        if (/^(?:\d+(?:\.\d+)?|\.\d+|\d{1,3}(?:,\d{3})+(?:\.\d+)?)(?:[eE][+-]?\d+)?$/.test(s)) {
+            normalized = s.replace(/,/g, '');
+        }
+    } else if (decimalSeparator === ',') {
+        if (/^(?:\d+(?:,\d+)?|,\d+|\d{1,3}(?:\.\d{3})+(?:,\d+)?)(?:[eE][+-]?\d+)?$/.test(s)) {
+            normalized = s.replace(/\./g, '').replace(',', '.');
+        }
+    } else {
+        const hasComma = s.includes(',');
+        const hasDot = s.includes('.');
+        if (hasComma && hasDot) {
+            if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
+                if (/^\d{1,3}(?:\.\d{3})+,\d+(?:[eE][+-]?\d+)?$/.test(s)) {
+                    normalized = s.replace(/\./g, '').replace(',', '.');
+                }
+            } else if (/^\d{1,3}(?:,\d{3})+\.\d+(?:[eE][+-]?\d+)?$/.test(s)) {
+                normalized = s.replace(/,/g, '');
+            }
+        } else if (hasComma) {
+            const commaCount = (s.match(/,/g) || []).length;
+            if (commaCount > 1) {
+                if (/^\d{1,3}(?:,\d{3})+$/.test(s)) normalized = s.replace(/,/g, '');
+            } else if (/^[1-9]\d{0,2},\d{3}$/.test(s)) {
+                normalized = s.replace(/,/g, '');
+            } else if (/^\d*,\d+(?:[eE][+-]?\d+)?$/.test(s)) {
+                normalized = s.replace(',', '.');
+            }
+        } else if (hasDot) {
+            const dotCount = (s.match(/\./g) || []).length;
+            if (dotCount > 1) {
+                if (/^\d{1,3}(?:\.\d{3})+$/.test(s)) normalized = s.replace(/\./g, '');
+            } else if (/^(?:\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?$/.test(s)) {
+                normalized = s;
+            }
+        } else if (/^\d+(?:[eE][+-]?\d+)?$/.test(s)) {
+            normalized = s;
+        }
+    }
+
+    if (!normalized) return null;
+    const num = Number((sign === '-' ? '-' : '') + normalized);
+    return Number.isFinite(num) ? num : null;
+};
+
+export const detectType = (value, decimalSeparator = 'auto') => {
     if (value === null || value === undefined) return 'String';
     const cleanVal = String(value).trim();
     if (!cleanVal) return 'String';
@@ -29,11 +116,30 @@ export const detectType = (value) => {
         }
     }
 
-    const numberClean = cleanVal.replace(/[^0-9,.-]/g, '');
-    if (numberClean.length > 0 && /\d/.test(numberClean)) {
+    if (parseNumericValue(cleanVal, decimalSeparator) !== null) {
         return 'Number';
     }
 
+    return 'String';
+};
+
+/**
+ * Infer a single column's type across up to 50 non-empty sample values.
+ * Any categorical/string value mixed with numbers keeps the column as 'String'.
+ */
+export const detectColumnType = (values = [], decimalSeparator = 'auto') => {
+    const detected = [];
+    for (const val of values) {
+        if (val === null || val === undefined) continue;
+        if (typeof val === 'string' && !val.trim()) continue;
+        detected.push(detectType(val, decimalSeparator));
+        if (detected.length >= 50) break;
+    }
+    if (detected.length === 0) return 'String';
+
+    const unique = new Set(detected);
+    if (unique.size === 1) return detected[0];
+    if ([...unique].every(t => t === 'Date' || t === 'DateTime')) return 'DateTime';
     return 'String';
 };
 
@@ -41,35 +147,7 @@ export const parseValue = (value, type, decimalSeparator = 'auto') => {
     if (value === null || value === undefined || value === '') return null;
 
     if (type === 'Number') {
-        let v = value.toString().replace(/[^0-9,.-]/g, '');
-        if (!v) return null;
-
-        if (decimalSeparator === '.') {
-            v = v.replace(/,/g, '');
-        } else if (decimalSeparator === ',') {
-            v = v.replace(/\./g, '').replace(',', '.');
-        } else {
-            if (v.includes(',') && v.includes('.')) {
-                if (v.lastIndexOf(',') > v.lastIndexOf('.')) {
-                    v = v.replace(/\./g, '').replace(',', '.');
-                } else {
-                    v = v.replace(/,/g, '');
-                }
-            } else if (v.includes(',')) {
-                const parts = v.split(',');
-                const lastPart = parts[parts.length - 1];
-                if (parts.length > 1 && lastPart.length === 3) {
-                    v = v.replace(/,/g, '');
-                } else {
-                    v = v.replace(',', '.');
-                }
-            } else if (v.includes('.')) {
-                if ((v.match(/\./g) || []).length > 1) {
-                    v = v.replace(/\./g, '');
-                }
-            }
-        }
-        return parseFloat(v);
+        return parseNumericValue(value, decimalSeparator);
     }
 
     if (type === 'Date') {
@@ -120,14 +198,20 @@ export const aggregateValues = (values, func) => {
     }
 };
 
-export const processFullCSV = async (file, config, onLoadingChange) => {
+export const processFullCSV = async (file, config = {}, onLoadingChange) => {
     if (typeof onLoadingChange === 'function') onLoadingChange(true);
+    const decimalSeparator = config.decimalSeparator || 'auto';
 
     // 1. Primary Engine: DuckDB-Wasm in Web Worker
     try {
         await duckdbEngine.loadCSV(file, {
             delimiter: config.delimiter,
-            decimalSeparator: config.decimalSeparator
+            decimalSeparator,
+            types: config.types,
+            selectedColumns: config.selectedColumns,
+            inferTypes: (sampleRows, cols) => Object.fromEntries(
+                cols.map(c => [c, detectColumnType(sampleRows.map(r => r[c]), decimalSeparator)])
+            )
         });
 
         const selectedCols = config.selectedColumns || (config.types ? Object.keys(config.types) : null);
@@ -153,8 +237,14 @@ export const processFullCSV = async (file, config, onLoadingChange) => {
             skipEmptyLines: true,
             delimiter: config.delimiter,
             complete: (results) => {
-                const selectedCols = config.selectedColumns || (config.types ? Object.keys(config.types) : []);
                 const rawData = results.data || [];
+                const fields = results.meta?.fields || (rawData[0] ? Object.keys(rawData[0]) : []);
+                const selectedCols = config.selectedColumns
+                    || (config.types ? Object.keys(config.types) : fields);
+                const sampleSlice = rawData.slice(0, 50);
+                const inferredTypes = config.types || Object.fromEntries(
+                    selectedCols.map(c => [c, detectColumnType(sampleSlice.map(r => r[c]), decimalSeparator)])
+                );
                 const len = rawData.length;
                 const processedData = new Array(len);
                 for (let i = 0; i < len; i++) {
@@ -162,8 +252,8 @@ export const processFullCSV = async (file, config, onLoadingChange) => {
                     const newRow = {};
                     for (let j = 0; j < selectedCols.length; j++) {
                         const col = selectedCols[j];
-                        const type = (config.types && config.types[col]) || 'String';
-                        newRow[col] = parseValue(row[col], type, config.decimalSeparator);
+                        const type = inferredTypes[col] || 'String';
+                        newRow[col] = parseValue(row[col], type, decimalSeparator);
                     }
                     processedData[i] = newRow;
                 }
@@ -276,14 +366,9 @@ export function getInitialViewColumns(data) {
         }
         colDistinctCounts[col] = seen.size;
 
-        for (let r = 0; r < Math.min(totalRows, 50); r++) {
-            const val = data[r][col];
-            if (val !== null && val !== undefined && val !== '') {
-                colTypes[col] = detectType(val);
-                break;
-            }
-        }
-        if (!colTypes[col]) colTypes[col] = 'String';
+        colTypes[col] = detectColumnType(
+            data.slice(0, 50).map(r => r[col])
+        );
 
         const isNumeric = colTypes[col] === 'Number';
         const isStrictId = isUnique && seen.size === totalRows && (

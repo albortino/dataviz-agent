@@ -28,8 +28,8 @@ export const TUTORIAL_STEPS = [
     {
         id: 'ai-copilot',
         selector: '#show-agent-btn',
-        title: 'AI Copilot & Draft Story',
-        body: 'Open Agent to chat with your data, or click Draft Story next to Skills to generate a Canvas storyboard automatically.'
+        title: 'AI Copilot & Actions',
+        body: 'Open Agent to chat normally, or pick Auto-Explore, Guided Explore, or dataset checks from the Actions menu next to Skills.'
     },
     {
         id: 'skills-and-pinning',

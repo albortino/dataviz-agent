@@ -23,6 +23,17 @@ function getViewLinkTargetLabel(card) {
     return 'Table';
 }
 
+export function isAgentCard(card) {
+    if (!card || typeof card !== 'object') return false;
+    if (card.type === 'text') {
+        return /^AGENT\b/i.test(String(card.payload?.content || '').trimStart());
+    }
+    if (card.type === 'vega') {
+        return /^AGENT\b/i.test(String(card.title || '').trimStart());
+    }
+    return false;
+}
+
 export class CanvasManager {
     constructor(options = {}) {
         const { container, getData, onOpenVega, onOpenMermaid, onOpenSankey, onOpenViewLink, onToast } = options;
@@ -343,6 +354,7 @@ export class CanvasManager {
             zIndex,
             payload,
             source,
+            ...(cardData.meta ? { meta: JSON.parse(JSON.stringify(cardData.meta)) } : {}),
             staleMissingColumns: Array.isArray(cardData.staleMissingColumns) ? [...cardData.staleMissingColumns] : [],
             el: null
         };
@@ -585,6 +597,7 @@ export class CanvasManager {
 
         const renderText = () => {
             const raw = (card.payload?.content || '').trim();
+            noteEl.classList.toggle('is-agent-note', isAgentCard(card));
             if (!raw) {
                 contentDiv.innerHTML = '';
             } else if (typeof window !== 'undefined' && window.marked) {
@@ -608,12 +621,24 @@ export class CanvasManager {
         const exitEdit = () => {
             if (textarea.classList.contains('hidden')) return;
             if (!card.payload) card.payload = {};
-            card.payload.content = textarea.value;
+            const prevContent = card.payload.content || '';
+            const nextContent = textarea.value;
+            if (
+                nextContent !== prevContent &&
+                card.meta?.lastAgentContent !== undefined &&
+                nextContent !== card.meta.lastAgentContent
+            ) {
+                card.meta.userEdited = true;
+            }
+            card.payload.content = nextContent;
             renderText();
             textarea.classList.add('hidden');
             contentDiv.classList.remove('hidden');
             noteEl.classList.remove('is-editing');
         };
+        noteEl._exitEdit = exitEdit;
+        noteEl._renderText = renderText;
+        noteEl._textarea = textarea;
 
         textarea.addEventListener('input', () => {
             textarea.style.height = 'auto';
@@ -1551,6 +1576,72 @@ export class CanvasManager {
         }
     }
 
+    flushPendingEdits() {
+        for (const card of this.cards.values()) {
+            if (card?.el && typeof card.el._exitEdit === 'function') {
+                card.el._exitEdit();
+            }
+        }
+        if (this.world && typeof this.world.querySelectorAll === 'function') {
+            this.world.querySelectorAll('.canvas-text-note.is-editing').forEach((el) => {
+                if (typeof el._exitEdit === 'function') {
+                    el._exitEdit();
+                } else {
+                    el.querySelector('textarea')?.blur?.();
+                }
+            });
+        }
+    }
+
+    updateCard(cardId, patch = {}) {
+        const card = this.cards.get(cardId);
+        if (!card) return null;
+
+        if (patch.title !== undefined) {
+            card.title = patch.title;
+        }
+
+        if (card.type === 'text' && patch.content !== undefined) {
+            if (!card.payload) card.payload = {};
+            const existing = card.payload.content || '';
+            const wasUserEdited = Boolean(card.meta?.userEdited) || (
+                card.meta?.lastAgentContent !== undefined && existing !== card.meta.lastAgentContent
+            );
+
+            let mode = 'replaced';
+            let nextContent = String(patch.content);
+
+            if (patch.fromAgent && (wasUserEdited || patch.mode === 'append')) {
+                const trimmedExisting = existing.trimEnd();
+                nextContent = trimmedExisting
+                    ? `${trimmedExisting}\n\n---\n\n${nextContent}`
+                    : nextContent;
+                mode = 'appended';
+            }
+
+            card.payload.content = nextContent;
+            if (patch.fromAgent) {
+                card.meta = {
+                    ...(card.meta || {}),
+                    lastAgentContent: nextContent,
+                    userEdited: mode === 'appended' ? wasUserEdited : false
+                };
+            }
+
+            if (card.el) {
+                if (card.el._textarea) card.el._textarea.value = nextContent;
+                if (typeof card.el._renderText === 'function') {
+                    card.el._renderText();
+                } else {
+                    card.el.classList?.toggle?.('is-agent-note', isAgentCard(card));
+                }
+            }
+            return { card, mode };
+        }
+
+        return { card, mode: 'updated' };
+    }
+
     rerenderCard(card) {
         if (!card?.el) return;
         const bodyEl = card.el.querySelector('.canvas-card-body');
@@ -1720,7 +1811,8 @@ export class CanvasManager {
                 height: c.height,
                 zIndex: c.zIndex,
                 source: c.source ? JSON.parse(JSON.stringify(c.source)) : {},
-                payload: c.payload ? JSON.parse(JSON.stringify(c.payload)) : {}
+                payload: c.payload ? JSON.parse(JSON.stringify(c.payload)) : {},
+                ...(c.meta ? { meta: JSON.parse(JSON.stringify(c.meta)) } : {})
             }))
         };
     }
