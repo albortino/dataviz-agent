@@ -3064,3 +3064,35 @@ label.modal-section-label,
     height: var(--h-sm);
     font-size: var(--fs-13);
 }
+
+.data-loading-overlay {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(241, 245, 249, 0.65);
+    z-index: 2000;
+}
+
+.data-loading-overlay.hidden {
+    display: none;
+}
+
+.data-loading-card {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s2);
+    padding: 10px 16px;
+    background: var(--c-surface);
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-md);
+    box-shadow: var(--shadow-pop);
+    color: var(--c-ink);
+    font-size: var(--fs-13);
+    font-weight: var(--fw-med);
+}
+
+.data-loading-card i {
+    color: var(--c-primary);
+}

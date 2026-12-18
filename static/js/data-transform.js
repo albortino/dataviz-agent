@@ -434,3 +434,76 @@ export function getInitialViewColumns(data) {
     };
 }
 
+export const isExcelFile = (file) => {
+    if (!file) return false;
+    const name = String(file.name || '').toLowerCase();
+    if (/\.(xlsx|xls|xlsm|xlsb|ods)$/i.test(name)) return true;
+    const mime = String(file.type || '').toLowerCase();
+    return mime.includes('spreadsheetml') || mime === 'application/vnd.ms-excel' || mime.includes('opendocument.spreadsheet');
+};
+
+const pad2 = (n) => String(n).padStart(2, '0');
+
+/**
+ * Format an Excel cell value dynamically: Date-only -> YYYY-MM-DD, DateTime -> YYYY-MM-DD HH:mm:ss.
+ */
+export const formatExcelCell = (val) => {
+    if (val === null || val === undefined) return '';
+    if (val instanceof Date) {
+        if (isNaN(val.getTime())) return '';
+        const datePart = `${val.getFullYear()}-${pad2(val.getMonth() + 1)}-${pad2(val.getDate())}`;
+        const hasTime = val.getHours() !== 0 || val.getMinutes() !== 0 || val.getSeconds() !== 0 || val.getMilliseconds() !== 0;
+        if (!hasTime) return datePart;
+        return `${datePart} ${pad2(val.getHours())}:${pad2(val.getMinutes())}:${pad2(val.getSeconds())}`;
+    }
+    if (typeof val === 'number') return Number.isFinite(val) ? String(val) : '';
+    if (typeof val === 'boolean') return val ? 'true' : 'false';
+    return String(val);
+};
+
+export const excelSheetToCsv = (sheet, xlsxLib = globalThis.XLSX) => {
+    if (!sheet || !xlsxLib?.utils?.sheet_to_json) return '';
+    const rows = xlsxLib.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '' });
+    const lines = [];
+    for (const row of rows) {
+        if (!Array.isArray(row)) continue;
+        const formatted = row.map(formatExcelCell);
+        if (formatted.every(cell => cell === '')) continue;
+        lines.push(formatted.map((cell) => (
+            /[",\n\r]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell
+        )).join(','));
+    }
+    return lines.join('\n');
+};
+
+export const readExcelWorkbook = async (file, xlsxLib = globalThis.XLSX) => {
+    if (!xlsxLib?.read) {
+        throw new Error('Excel parser library (SheetJS) is not loaded.');
+    }
+    let bytes;
+    if (file instanceof Uint8Array) {
+        bytes = file;
+    } else if (file instanceof ArrayBuffer) {
+        bytes = new Uint8Array(file);
+    } else if (file && typeof file.arrayBuffer === 'function') {
+        bytes = new Uint8Array(await file.arrayBuffer());
+    } else {
+        throw new Error('Unsupported Excel file input.');
+    }
+    const workbook = xlsxLib.read(bytes, { type: 'array', cellDates: true });
+    const sheetNames = Array.isArray(workbook?.SheetNames) ? workbook.SheetNames : [];
+    return { workbook, sheetNames };
+};
+
+export const excelWorkbookToCsvFile = (workbook, sheetName, originalFileName = 'workbook.xlsx', xlsxLib = globalThis.XLSX) => {
+    const sheet = workbook?.Sheets?.[sheetName];
+    if (!sheet) {
+        throw new Error(`Sheet "${sheetName}" not found in workbook.`);
+    }
+    const csvText = excelSheetToCsv(sheet, xlsxLib);
+    const baseName = String(originalFileName || 'workbook').replace(/\.(xlsx|xls|xlsm|xlsb|ods)$/i, '') || 'workbook';
+    const isMultiSheet = Array.isArray(workbook.SheetNames) && workbook.SheetNames.length > 1;
+    const csvFileName = isMultiSheet ? `${baseName} (${sheetName}).csv` : `${baseName}.csv`;
+    return new File([csvText], csvFileName, { type: 'text/csv' });
+};
+

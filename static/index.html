@@ -21,6 +21,7 @@
     <script src="https://unpkg.com/lineupjs/build/LineUpJS.js"></script>
     <script src="https://unpkg.com/tabulator-tables@6.2.1/dist/js/tabulator.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/papaparse/papaparse.min.js"></script>
+    <script src="/static/vendor/xlsx/xlsx.full.min.js"></script>
     <!-- SandDance dependencies (Vega pinned to v5.22 for SandDance v4 compatibility) -->
     <script src="https://cdn.jsdelivr.net/npm/vega@5.22/build/vega.min.js" charset="utf-8"></script>
     <!-- Vega-Lite & Vega-Embed for Vega Studio -->
@@ -123,7 +124,7 @@
                 </div>
             </div>
 
-            <input type="file" id="csv-file-input" accept=".csv" class="hidden-element">
+            <input type="file" id="csv-file-input" accept=".csv,.xlsx,.xls,.ods" class="hidden-element">
         </div>
 
         <!-- Center: Visual Workspace Modes & Sidebar Controls -->
@@ -1261,9 +1262,9 @@
                             <p class="session-step-note">Upload the dataset to resume analysis (columns must match):</p>
                             <div id="session-data-dropzone" class="set-data-dropzone">
                                 <i class="fa-solid fa-cloud-arrow-up set-data-dropzone-icon"></i>
-                                <p class="set-data-dropzone-text"><strong>Click to browse</strong> or drag &amp; drop matching CSV</p>
-                                <span class="set-data-dropzone-sub">Supports .csv tabular files</span>
-                                <input type="file" id="session-data-input" accept=".csv" class="hidden-element">
+                                <p class="set-data-dropzone-text"><strong>Click to browse</strong> or drag &amp; drop matching file</p>
+                                <span class="set-data-dropzone-sub">Supports .csv and .xlsx / .xls files</span>
+                                <input type="file" id="session-data-input" accept=".csv,.xlsx,.xls,.ods" class="hidden-element">
                             </div>
                         </div>
                     </div>
@@ -1422,7 +1423,7 @@
 
             <div class="route-segmented-control set-data-tabs">
                 <button type="button" id="set-data-tab-upload" class="route-segmented-btn set-data-tab-btn active">
-                    <i class="fa-solid fa-cloud-arrow-up"></i><span>Upload CSV</span>
+                    <i class="fa-solid fa-cloud-arrow-up"></i><span>Upload File</span>
                 </button>
                 <button type="button" id="set-data-tab-paste" class="route-segmented-btn set-data-tab-btn">
                     <i class="fa-solid fa-paste"></i><span>Paste Data</span>
@@ -1434,8 +1435,8 @@
                 <div id="set-data-pane-upload" class="set-data-pane">
                     <div id="set-data-dropzone" class="set-data-dropzone">
                         <i class="fa-solid fa-cloud-arrow-up set-data-dropzone-icon"></i>
-                        <p class="set-data-dropzone-text"><strong>Click to browse</strong> or drag & drop CSV file</p>
-                        <span class="set-data-dropzone-sub">Supports .csv tabular files</span>
+                        <p class="set-data-dropzone-text"><strong>Click to browse</strong> or drag & drop CSV / Excel file</p>
+                        <span class="set-data-dropzone-sub">Supports .csv and .xlsx / .xls files</span>
                     </div>
                 </div>
 
@@ -1758,6 +1759,13 @@
             <a href="#" id="footer-imprint-link" class="footer-link hidden">Imprint</a>
         </div>
     </footer>
+
+    <div id="data-loading-overlay" class="data-loading-overlay hidden" role="status" aria-live="polite">
+        <div class="data-loading-card">
+            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+            <span>Loading data...</span>
+        </div>
+    </div>
 
     <script type="module" src="/static/main.js"></script>
 </body>

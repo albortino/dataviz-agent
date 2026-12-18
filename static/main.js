@@ -10,7 +10,7 @@
  *  - Provider Settings: ./js/settings.js
  */
 
-import { detectType, detectColumnType, parseValue, processFullCSV } from './js/data-transform.js';
+import { detectType, detectColumnType, parseValue, processFullCSV, isExcelFile, readExcelWorkbook, excelWorkbookToCsvFile } from './js/data-transform.js';
 import { duckdbEngine } from './js/duckdb-engine.js';
 import { LineUpManager, summarizeLineupDump } from './js/lineup.js';
 import { MermaidManager } from './js/mermaid.js';
@@ -412,7 +412,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Loading State Toggle
+    const dataLoadingOverlay = document.getElementById('data-loading-overlay');
+    const nextPaint = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
     const toggleLoading = (show) => {
+        if (dataLoadingOverlay) dataLoadingOverlay.classList.toggle('hidden', !show);
         if (dummyDataButton) dummyDataButton.disabled = show;
         if (resetButton) resetButton.disabled = show;
     };
@@ -916,9 +919,42 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // --- CSV Import Modal & Parsing ---
-    const openImportModal = (file) => {
+    // --- CSV & Excel Import Modal & Parsing ---
+    const openImportModal = async (file, opts = {}) => {
+        if (!file) return;
+        if (isExcelFile(file) && !opts.excelWorkbook) {
+            toggleLoading(true);
+            await nextPaint();
+            try {
+                const { workbook, sheetNames } = await readExcelWorkbook(file);
+                if (!sheetNames || sheetNames.length === 0) {
+                    alert('The Excel workbook contains no sheets.');
+                    return;
+                }
+                const selectedSheet = sheetNames[0];
+                const csvFile = excelWorkbookToCsvFile(workbook, selectedSheet, file.name);
+                toggleLoading(false);
+                await openImportModal(csvFile, {
+                    excelWorkbook: workbook,
+                    selectedSheet,
+                    originalName: file.name
+                });
+                return;
+            } catch (err) {
+                console.error('Error reading Excel workbook:', err);
+                alert(`Could not read Excel file: ${err.message || err}`);
+                return;
+            } finally {
+                toggleLoading(false);
+            }
+        }
+
         pendingFile = file;
+        const excelWorkbook = opts.excelWorkbook || null;
+        const sheetNames = excelWorkbook?.SheetNames || [];
+        const selectedSheet = opts.selectedSheet || sheetNames[0] || '';
+        const originalName = opts.originalName || file.name;
+
         Papa.parse(file, {
             header: true,
             preview: 50,
@@ -927,8 +963,18 @@ document.addEventListener('DOMContentLoaded', () => {
                 const columns = results.meta.fields || [];
                 const previewRows = results.data || [];
 
+                const sheetRowHtml = sheetNames.length > 1
+                    ? `<div class="config-row">
+                          <label for="excel-sheet-select">Sheet</label>
+                          <select id="excel-sheet-select" class="control-select">
+                              ${sheetNames.map(name => `<option value="${escapeHtml(name)}" ${name === selectedSheet ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}
+                          </select>
+                      </div>`
+                    : '';
+
                 let html = `
                   <div class="import-config-section">
+                      ${sheetRowHtml}
                       <div class="config-row">
                           <label for="csv-delimiter">Delimiter</label>
                           <select id="csv-delimiter" class="control-select">
@@ -1039,6 +1085,28 @@ document.addEventListener('DOMContentLoaded', () => {
                                 sel.value = detectColumnType(colValuesMap[col], dec);
                             }
                         });
+                    });
+                }
+
+                const sheetEl = document.getElementById('excel-sheet-select');
+                if (sheetEl && excelWorkbook) {
+                    sheetEl.addEventListener('change', async () => {
+                        const nextSheet = sheetEl.value;
+                        toggleLoading(true);
+                        await nextPaint();
+                        try {
+                            const nextCsvFile = excelWorkbookToCsvFile(excelWorkbook, nextSheet, originalName);
+                            toggleLoading(false);
+                            await openImportModal(nextCsvFile, {
+                                excelWorkbook,
+                                selectedSheet: nextSheet,
+                                originalName
+                            });
+                        } catch (err) {
+                            console.error('Error switching Excel sheet:', err);
+                            alert(`Could not read sheet "${nextSheet}": ${err.message || err}`);
+                            toggleLoading(false);
+                        }
                     });
                 }
 
@@ -1424,6 +1492,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (importModal) importModal.classList.add('hidden');
 
             confirmDatasetReplacement(async () => {
+                toggleLoading(true);
+                await nextPaint();
                 try {
                     const { rows, alreadyInDuckDB } = await processFullCSV(fileToImport, { delimiter, decimalSeparator, types, selectedColumns }, toggleLoading);
                     await processAndRenderData(rows, filename, { alreadyInDuckDB });
@@ -1845,8 +1915,18 @@ document.addEventListener('DOMContentLoaded', () => {
     async function handleSessionDataFile(file) {
         if (!file || !loadedSessionObj) return;
         toggleLoading(true);
+        await nextPaint();
         try {
-            const { rows, alreadyInDuckDB } = await processFullCSV(file, { delimiter: '', decimalSeparator: 'auto' }, toggleLoading);
+            let targetFile = file;
+            if (isExcelFile(file)) {
+                const { workbook, sheetNames } = await readExcelWorkbook(file);
+                if (!sheetNames || sheetNames.length === 0) {
+                    alert('Uploaded Excel file contains no sheets.');
+                    return;
+                }
+                targetFile = excelWorkbookToCsvFile(workbook, sheetNames[0], file.name);
+            }
+            const { rows, alreadyInDuckDB } = await processFullCSV(targetFile, { delimiter: '', decimalSeparator: 'auto' }, toggleLoading);
             if (!rows || rows.length === 0) {
                 alert('Uploaded dataset is empty or unparseable.');
                 toggleLoading(false);
