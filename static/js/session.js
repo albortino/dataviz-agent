@@ -5,9 +5,28 @@
  * Validates external datasets against the session's column schema and shape.
  */
 
+import { isInternalColumn } from './studio-utils.js';
+
 export const SESSION_FORMAT = 'dataviz-agent-session';
 export const SESSION_VERSION = 2;
 export const INTERNAL_TOOL_COLUMNS = new Set(['GL_ORDINAL', '_unit_id', '__row_id', '__index']);
+
+function _isInternal(col) {
+    return INTERNAL_TOOL_COLUMNS.has(col) || isInternalColumn(col);
+}
+
+function _collectDatasetColumns(dataset, maxSample = 500) {
+    const colSet = new Set();
+    const limit = Math.min(dataset.length, maxSample);
+    for (let i = 0; i < limit; i++) {
+        const row = dataset[i];
+        if (!row || typeof row !== 'object') continue;
+        for (const key of Object.keys(row)) {
+            if (!_isInternal(key)) colSet.add(key);
+        }
+    }
+    return Array.from(colSet);
+}
 
 /**
  * Validates whether an uploaded candidate dataset satisfies the schema required by a session.
@@ -24,19 +43,22 @@ export function validateDatasetForSession(session, dataset) {
     if (session.format !== SESSION_FORMAT) {
         return { valid: false, error: `Unsupported session format: "${session.format || 'unknown'}"` };
     }
+    if (session.version !== undefined && Number(session.version) > SESSION_VERSION) {
+        return { valid: false, error: `Unsupported session version: ${session.version} (max supported: ${SESSION_VERSION})` };
+    }
     if (!dataset || !Array.isArray(dataset) || dataset.length === 0) {
         return { valid: false, error: 'No dataset provided or dataset is empty' };
     }
 
     const expectedCols = ((session.datasetSchema && Array.isArray(session.datasetSchema.columns))
         ? session.datasetSchema.columns
-        : []).filter(col => !INTERNAL_TOOL_COLUMNS.has(col));
-    const actualCols = Object.keys(dataset[0] || {}).filter(col => !INTERNAL_TOOL_COLUMNS.has(col));
+        : []).filter(col => !_isInternal(col));
+    const actualCols = _collectDatasetColumns(dataset);
     const actualColSet = new Set(actualCols);
 
     const missingColumns = expectedCols.filter(col => !actualColSet.has(col));
     const extraColumns = actualCols.filter(col => !expectedCols.includes(col));
-    const expectedRowCount = session.datasetSchema ? session.datasetSchema.rowCount : 0;
+    const expectedRowCount = Number(session.datasetSchema?.rowCount) || 0;
     const actualRowCount = dataset.length;
     const rowCountDiff = Math.abs(actualRowCount - expectedRowCount);
 
@@ -57,15 +79,17 @@ export function serializeSession({
     currentData,
     datasetName = null,
     activeView,
+    activePlotType = null,
+    agentOpen = false,
     managers = {},
     lineupInstance = null,
-    duckdbEngine = null
+    duckdbEngine = null // eslint-disable-line no-unused-vars
 }) {
     if (!currentData || !Array.isArray(currentData) || currentData.length === 0) {
         throw new Error('Cannot export session: No active dataset loaded.');
     }
 
-    const columns = Object.keys(currentData[0] || {}).filter(col => !INTERNAL_TOOL_COLUMNS.has(col));
+    const columns = _collectDatasetColumns(currentData);
     const datasetSchema = {
         name: datasetName || 'dataset.csv',
         rowCount: currentData.length,
@@ -74,7 +98,13 @@ export function serializeSession({
     };
 
     let lineupDump = null;
-    if (lineupInstance && typeof lineupInstance.dump === 'function') {
+    if (managers.lineup?.dumpState) {
+        try {
+            lineupDump = managers.lineup.dumpState();
+        } catch (err) {
+            console.warn('Failed to dump LineUp state:', err);
+        }
+    } else if (lineupInstance && typeof lineupInstance.dump === 'function') {
         try {
             lineupDump = lineupInstance.dump();
         } catch (err) {
@@ -87,6 +117,8 @@ export function serializeSession({
         version: SESSION_VERSION,
         exportedAt: new Date().toISOString(),
         activeView: activeView || 'lineup',
+        ...(activePlotType ? { activePlotType } : {}),
+        ...(agentOpen ? { agentOpen: true } : {}),
         datasetSchema,
         tools: {
             lineup: lineupDump ? { dump: lineupDump } : null,
@@ -129,81 +161,54 @@ export function exportSession(options) {
 
 /**
  * Restores workspace tool states and switches to the saved active view tab.
+ * Returns structured { ok, restored, skipped, errors } instead of swallowing failures silently.
  */
-export async function restoreSessionState(session, { managers = {}, restoreLineup, activateView } = {}) {
-    if (!session || !session.tools) return;
+export async function restoreSessionState(session, { managers = {}, restoreLineup, activateView, resetMissingTools = false } = {}) {
+    const restored = [];
+    const skipped = [];
+    const errors = [];
+
+    if (!session || !session.tools || typeof session.tools !== 'object') {
+        return { ok: true, restored, skipped, errors };
+    }
 
     const tools = session.tools;
+    const toolOrder = ['sanddance', 'graphicWalker', 'sankey', 'mermaid', 'vega', 'agent', 'canvas'];
 
     // Restore LineUp
     if (tools.lineup && tools.lineup.dump && typeof restoreLineup === 'function') {
         try {
-            restoreLineup(tools.lineup.dump);
+            await restoreLineup(tools.lineup.dump);
+            restored.push('lineup');
         } catch (e) {
             console.warn('Error restoring LineUp from session:', e);
+            errors.push({ tool: 'lineup', error: String(e?.message || e) });
         }
+    } else {
+        skipped.push('lineup');
     }
 
-    // Restore SandDance
-    if (tools.sanddance && managers.sanddance?.importState) {
-        try {
-            managers.sanddance.importState(tools.sanddance);
-        } catch (e) {
-            console.warn('Error restoring SandDance from session:', e);
-        }
-    }
-
-    // Restore Graphic-Walker
-    if (tools.graphicWalker && managers.graphicWalker?.importState) {
-        try {
-            managers.graphicWalker.importState(tools.graphicWalker);
-        } catch (e) {
-            console.warn('Error restoring Graphic-Walker from session:', e);
-        }
-    }
-
-    // Restore Sankey
-    if (tools.sankey && managers.sankey?.importState) {
-        try {
-            managers.sankey.importState(tools.sankey);
-        } catch (e) {
-            console.warn('Error restoring Sankey from session:', e);
-        }
-    }
-
-    // Restore Mermaid
-    if (tools.mermaid && managers.mermaid?.importState) {
-        try {
-            managers.mermaid.importState(tools.mermaid);
-        } catch (e) {
-            console.warn('Error restoring Mermaid from session:', e);
-        }
-    }
-
-    // Restore Vega
-    if (tools.vega && managers.vega?.importState) {
-        try {
-            managers.vega.importState(tools.vega);
-        } catch (e) {
-            console.warn('Error restoring Vega from session:', e);
-        }
-    }
-
-    // Restore Agent
-    if (tools.agent && managers.agent?.importState) {
-        try {
-            managers.agent.importState(tools.agent);
-        } catch (e) {
-            console.warn('Error restoring Agent from session:', e);
-        }
-    }
-
-    // Restore Canvas
-    if (tools.canvas && managers.canvas?.importState) {
-        try {
-            managers.canvas.importState(tools.canvas);
-        } catch (e) {
-            console.warn('Error restoring Canvas from session:', e);
+    for (const key of toolOrder) {
+        const mgr = managers[key];
+        const state = tools[key];
+        if (state && mgr?.importState) {
+            try {
+                await mgr.importState(state);
+                restored.push(key);
+            } catch (e) {
+                console.warn(`Error restoring ${key} from session:`, e);
+                errors.push({ tool: key, error: String(e?.message || e) });
+            }
+        } else {
+            if (resetMissingTools && mgr) {
+                try {
+                    if (typeof mgr.reset === 'function') mgr.reset();
+                    else if (typeof mgr.clear === 'function') mgr.clear();
+                } catch (e) {
+                    console.warn(`Error resetting ${key} during restore:`, e);
+                }
+            }
+            skipped.push(key);
         }
     }
 
@@ -213,6 +218,9 @@ export async function restoreSessionState(session, { managers = {}, restoreLineu
             await activateView(session.activeView);
         } catch (e) {
             console.warn('Error activating view:', e);
+            errors.push({ tool: 'activeView', error: String(e?.message || e) });
         }
     }
+
+    return { ok: errors.length === 0, restored, skipped, errors };
 }

@@ -27,7 +27,10 @@ function getCanvasCards(canvasMgr) {
 
 function visitVegaPredicate(pred, onField, onExpr) {
     if (!pred) return;
-    if (typeof pred === 'string') return;
+    if (typeof pred === 'string') {
+        if (typeof onExpr === 'function') onExpr(pred);
+        return;
+    }
     if (typeof pred === 'object') {
         if (typeof pred.field === 'string') onField(pred, 'field');
         for (const k of ['and', 'or']) {
@@ -221,6 +224,14 @@ export function countCardsReferencingColumn(canvasMgr, colName) {
 
 export const countViewLinksReferencingColumn = countCardsReferencingColumn;
 
+export function normalizeViewLinkTarget(payload) {
+    const raw = String(payload?.view || payload?.targetView || payload?.target || '').toLowerCase();
+    if (raw === 'explorer' || raw === 'graphic-walker' || raw === 'graphicwalker' || raw === 'walker') {
+        return 'explorer';
+    }
+    return 'table';
+}
+
 /**
  * Rewrite column references across View-Link, Vega, and Sankey Canvas cards and refresh mounted cards.
  */
@@ -237,8 +248,26 @@ export function rewriteCanvasColumn(canvasMgr, oldName, newName) {
         if (card.type === 'view-link') {
             if (rewriteLineupColumn(payload, oldName, newName)) changed = true;
             if (rewriteExplorerColumn(payload, oldName, newName)) changed = true;
+            if (Array.isArray(payload.previewRows)) {
+                for (const row of payload.previewRows) {
+                    if (row && typeof row === 'object' && Object.prototype.hasOwnProperty.call(row, oldName)) {
+                        row[newName] = row[oldName];
+                        delete row[oldName];
+                        changed = true;
+                    }
+                }
+            }
         } else if (card.type === 'vega' && payload.spec) {
             if (rewriteVegaColumn(payload.spec, oldName, newName)) changed = true;
+            if (Array.isArray(payload.spec?.data?.values)) {
+                for (const row of payload.spec.data.values) {
+                    if (row && typeof row === 'object' && Object.prototype.hasOwnProperty.call(row, oldName)) {
+                        row[newName] = row[oldName];
+                        delete row[oldName];
+                        changed = true;
+                    }
+                }
+            }
         } else if (card.type === 'sankey') {
             if (rewriteSankeyColumn(payload, oldName, newName)) changed = true;
         }
@@ -289,7 +318,7 @@ export async function hydrateViewLink(
     { liveColumns, datasetSchema, switchToView, lineupMgr, restoreLineup, explorerMgr, showToast, onHydrated } = {}
 ) {
     const payload = card?.payload || {};
-    const targetView = payload.targetView === 'table' ? 'table' : 'explorer';
+    const targetView = normalizeViewLinkTarget(payload);
     const viewKey = targetView === 'table' ? 'lineup' : 'graphicwalker';
 
     const validationCols = liveColumns || datasetSchema;

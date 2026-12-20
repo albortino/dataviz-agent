@@ -173,7 +173,7 @@ export class SankeyManager {
             }
         });
 
-        const MAX_PARSED_LINKS = 100;
+        const MAX_PARSED_LINKS = 300;
         let finalLinks = links;
         let finalNodes = Array.from(nodesMap.values());
         let truncatedCount = 0;
@@ -378,7 +378,7 @@ export class SankeyManager {
         }
 
         let width = Math.max(this.canvasWrapper ? this.canvasWrapper.clientWidth : 600, 600);
-        let height = Math.min(Math.max(this.canvasWrapper ? this.canvasWrapper.clientHeight : 450, 450), 700);
+        let height = Math.max(this.canvasWrapper ? this.canvasWrapper.clientHeight : 480, 480);
 
         const isAutoFit = this.autoFitCheckbox ? this.autoFitCheckbox.checked : false;
         if (!isAutoFit) {
@@ -834,9 +834,9 @@ export class SankeyManager {
     importState(state) {
         if (!state) return;
         this.updateColumnOptions();
-        if (state.sourceCol && this.sourceCol) this.sourceCol.value = state.sourceCol;
-        if (state.targetCol && this.targetCol) this.targetCol.value = state.targetCol;
-        if (state.valCol && this.valCol) this.valCol.value = state.valCol;
+        if (this.sourceCol && state.sourceCol !== undefined) this.sourceCol.value = state.sourceCol;
+        if (this.targetCol && state.targetCol !== undefined) this.targetCol.value = state.targetCol;
+        if (this.valCol && state.valCol !== undefined) this.valCol.value = state.valCol;
         if (state.aggFunc && this.aggFunc) this.aggFunc.value = state.aggFunc;
         if (this.disambiguateNodes && state.disambiguateNodes !== undefined) {
             this.disambiguateNodes.checked = !!state.disambiguateNodes;
@@ -848,13 +848,15 @@ export class SankeyManager {
         if (this.autoFitCheckbox && state.autoFit !== undefined) {
             this.autoFitCheckbox.checked = !!state.autoFit;
         }
-        if (state.customWidth && this.customWidthInput) this.customWidthInput.value = state.customWidth;
-        if (state.customHeight && this.customHeightInput) this.customHeightInput.value = state.customHeight;
-        if (state.customNodeColors) this.customNodeColors = { ...state.customNodeColors };
+        if (this.customWidthInput && state.customWidth !== undefined) this.customWidthInput.value = state.customWidth;
+        if (this.customHeightInput && state.customHeight !== undefined) this.customHeightInput.value = state.customHeight;
+        this.customNodeColors = state.customNodeColors ? { ...state.customNodeColors } : {};
         if (Array.isArray(state.annotations)) {
             this.annotations = state.annotations.map(a => ({ ...a }));
             const maxId = this.annotations.reduce((m, a) => Math.max(m, Number(a.id) || 0), 0);
             this._annotationSeq = Math.max(this._annotationSeq, maxId + 1);
+        } else {
+            this.annotations = [];
         }
         if (state.text !== undefined && this.textEditor) {
             this.textEditor.value = state.text;

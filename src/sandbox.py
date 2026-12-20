@@ -18,8 +18,11 @@ import warnings
 import numpy as np
 import pandas as pd
 
-_SANDBOX_SEMAPHORE = threading.Semaphore(3)
+_SANDBOX_MAX_CONCURRENCY = max(1, int(os.getenv("SANDBOX_MAX_CONCURRENCY", str(max(3, min(8, os.cpu_count() or 4))))))
+_SANDBOX_SEMAPHORE = threading.Semaphore(_SANDBOX_MAX_CONCURRENCY)
 _MAX_OUTPUT_CHARS = 20000
+_SHARED_MPL_CACHE = os.path.join(tempfile.gettempdir(), "dataviz_mpl_cache")
+os.makedirs(_SHARED_MPL_CACHE, exist_ok=True)
 
 FORBIDDEN_CALLS = frozenset({
     'exec', 'eval', 'compile', '__import__', 'open',
@@ -36,14 +39,16 @@ FORBIDDEN_ATTRS = frozenset({
     'gi_frame', 'gi_code', 'cr_frame', 'cr_code', 'ag_frame', 'ag_code',
     'f_back', 'f_globals', 'f_locals', 'f_builtins', 'f_code',
     'tb_frame', 'func_globals', 'func_code',
-    'format', 'format_map', 'eval', 'query'
+    'format', 'format_map', 'eval', 'query',
+    'os', 'sys', 'subprocess', 'shutil', 'pathlib', 'urllib', 'importlib',
+    'read_pickle'
 })
 
 ALLOWED_ROOT_MODULES = frozenset({
     'pandas', 'numpy', 'matplotlib', 'seaborn',
     'math', 'datetime', 'scipy', 'collections',
     'itertools', 'functools', 're', 'json',
-    'vizkit', 'helpers', 'sklearn', 'statsmodels'
+    'vizkit', 'helpers', 'VK_palette', 'sklearn', 'statsmodels'
 })
 
 
@@ -55,8 +60,6 @@ def _check_module_allowed(mod_name: str) -> bool:
         return True
     root = mod_name.split('.')[0]
     if root in ALLOWED_ROOT_MODULES:
-        return True
-    if root.startswith(('VK_', 'vk_')):
         return True
     return False
 
@@ -176,7 +179,8 @@ def _build_worker_env(tmp_dir: str) -> dict:
     """Return a minimal environment dictionary stripped of all host secrets such as LLM_API_KEY."""
     return {
         "MPLBACKEND": "Agg",
-        "MPLCONFIGDIR": tmp_dir,
+        "MPLCONFIGDIR": _SHARED_MPL_CACHE,
+        "TMPDIR": tmp_dir,
         "OPENBLAS_NUM_THREADS": "1",
         "OMP_NUM_THREADS": "1",
         "PATH": "/usr/bin:/bin",
@@ -234,7 +238,13 @@ def _deserialize_df(spec: dict) -> pd.DataFrame:
     return pd.DataFrame()
 
 
-def execute_python_code(df: pd.DataFrame, code: str, sql_query: str = None, timeout_sec: float = 10.0) -> dict:
+def execute_python_code(
+    df: pd.DataFrame,
+    code: str,
+    sql_query: str = None,
+    timeout_sec: float = 15.0,
+    acquire_timeout_sec: float = 15.0,
+) -> dict:
     """Execute sandboxed Python code in an isolated -I subprocess with scrubbed env and resource limits."""
     try:
         _validate_and_compile(code, timeout_seconds=timeout_sec)
@@ -248,7 +258,14 @@ def execute_python_code(df: pd.DataFrame, code: str, sql_query: str = None, time
     }
     payload_bytes = json.dumps(payload).encode("utf-8")
 
-    with _SANDBOX_SEMAPHORE:
+    acquired = _SANDBOX_SEMAPHORE.acquire(timeout=acquire_timeout_sec)
+    if not acquired:
+        return {
+            "output": "Execution error: Sandbox worker pool is busy; please retry shortly.",
+            "images": [],
+            "busy": True,
+        }
+    try:
         with tempfile.TemporaryDirectory(prefix="dataviz_sandbox_") as tmp_dir:
             result_path = os.path.join(tmp_dir, "result.json")
             proc = subprocess.Popen(
@@ -283,12 +300,17 @@ def execute_python_code(df: pd.DataFrame, code: str, sql_query: str = None, time
                             "output": str(res["output"])[:_MAX_OUTPUT_CHARS],
                             "images": list(res["images"]),
                         }
-                except Exception:
-                    pass
+                except Exception as exc:
+                    return {
+                        "output": f"Execution error: Failed to parse sandbox result.json ({exc}).",
+                        "images": [],
+                    }
 
             stderr_text = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
-            detail = f" ({stderr_text[:300]})" if stderr_text else ""
+            detail = f" ({stderr_text[-800:]})" if stderr_text else ""
             return {"output": f"Execution error: Sandbox worker exited with code {proc.returncode}{detail}", "images": []}
+    finally:
+        _SANDBOX_SEMAPHORE.release()
 
 
 def _apply_worker_rlimits(timeout_sec: float):
@@ -302,8 +324,16 @@ def _apply_worker_rlimits(timeout_sec: float):
     targets = [
         (resource.RLIMIT_CPU, cpu_limit, cpu_limit + 2),
         (resource.RLIMIT_FSIZE, 32 * 1024 * 1024, 32 * 1024 * 1024),
-        (resource.RLIMIT_NOFILE, 256, 256),
+        (resource.RLIMIT_NOFILE, 1024, 1024),
     ]
+    mem_mb_env = os.getenv("SANDBOX_MAX_MEMORY_MB", "").strip()
+    if mem_mb_env or sys.platform.startswith("linux"):
+        try:
+            mem_mb = int(mem_mb_env) if mem_mb_env else 1024
+            mem_bytes = max(256, mem_mb) * 1024 * 1024
+            targets.append((resource.RLIMIT_AS, mem_bytes, mem_bytes))
+        except ValueError:
+            pass
     for limit_const, soft_val, hard_val in targets:
         try:
             cur_soft, cur_hard = resource.getrlimit(limit_const)
@@ -315,9 +345,9 @@ def _apply_worker_rlimits(timeout_sec: float):
 
 
 def _bootstrap_worker_vizkit():
-    """Import src.vizkit once from repo root, then isolate sys.path and sys.modules."""
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src_dir = os.path.join(repo_root, "src")
+    """Import src.vizkit once relative to this file, then isolate sys.path and sys.modules."""
+    src_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.dirname(src_dir)
 
     sys.path.insert(0, repo_root)
     import src.vizkit as _vk_mod

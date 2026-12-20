@@ -35,6 +35,7 @@ import { ReportExporter } from './js/report-exporter.js';
 import { TutorialOverlay } from './js/tutorial.js';
 import { escapeHtml, isInternalColumn, showToast, syncStudioChrome } from './js/studio-utils.js';
 import { createWorkbenchState } from './js/workbench-state.js';
+import { setStorageNamespace, setPersistenceMode } from './js/storage-db.js';
 
 window.duckdbEngine = duckdbEngine;
 
@@ -152,9 +153,36 @@ document.addEventListener('DOMContentLoaded', () => {
     const cancelResetConfirmBtn = document.getElementById('cancel-reset-confirm-btn');
     const closeResetConfirmModalBtn = document.getElementById('close-reset-confirm-modal-btn');
 
-    let lineupInstance = null;
     let pendingFile = null;
     let workbenchState = null;
+
+    // Parse embed / host integration options from global config or query params.
+    const urlParams = new URLSearchParams(window.location.search || '');
+    const rawHostOpts = window.__DATAVIZ_HOST_OPTIONS__ || {};
+    const isEmbedded = Boolean(rawHostOpts.embed || urlParams.get('embed') === '1');
+    const hostManageHistory = rawHostOpts.manageHistory !== undefined ? Boolean(rawHostOpts.manageHistory) : !isEmbedded;
+    const hostEnableTutorial = rawHostOpts.enableTutorial !== undefined ? Boolean(rawHostOpts.enableTutorial) : !isEmbedded;
+    const hostEnableGlobalPaste = rawHostOpts.enableGlobalPaste !== undefined ? Boolean(rawHostOpts.enableGlobalPaste) : !isEmbedded;
+    const hostApiBaseUrl = (rawHostOpts.apiBaseUrl || urlParams.get('api_base') || '').replace(/\/$/, '');
+    const hostNamespace = rawHostOpts.storageNamespace ?? urlParams.get('ns') ?? '';
+    const hostPersistence = rawHostOpts.persistence || urlParams.get('persistence') || 'browser';
+    let hostReadOnly = Boolean(rawHostOpts.readOnly || urlParams.get('readonly') === '1');
+
+    if (hostNamespace) setStorageNamespace(hostNamespace);
+    if (hostPersistence === 'memory') setPersistenceMode('memory');
+
+    const hostEventTarget = new EventTarget();
+    const emitHostEvent = (name, detail = {}) => {
+        hostEventTarget.dispatchEvent(new CustomEvent(name, { detail }));
+        if (window.parent && window.parent !== window) {
+            try {
+                window.parent.postMessage({ type: 'dataviz:event', event: name, detail }, window.location.origin);
+            } catch {
+                // Ignore cross-origin postMessage restrictions
+            }
+        }
+    };
+    const markHostDirty = (source, detail = {}) => emitHostEvent('dirty', { source, ...detail });
 
     const getData = () => (workbenchState ? workbenchState.getSnapshot() : []);
     const getDatasetName = () => (workbenchState ? workbenchState.getDatasetName() : null);
@@ -262,6 +290,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const settingsMgr = new SettingsManager({
+        apiBaseUrl: hostApiBaseUrl,
         onSettingsSaved: () => {
             agentMgr.syncLocalStatus(settingsMgr.serverSettings);
         },
@@ -271,6 +300,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const canvasMgr = new CanvasManager({
         container: canvasContainer,
         getData,
+        readOnly: hostReadOnly,
+        onDirty: (detail) => markHostDirty('canvas', detail),
         onToast: (msg, actionOrVariant) => showToast(msg, actionOrVariant),
         onOpenVega: (spec, chartId) => {
             vegaMgr.loadSpec(spec, chartId);
@@ -305,7 +336,6 @@ document.addEventListener('DOMContentLoaded', () => {
             const data = getData();
             if (lineupMgr) {
                 lineupMgr.render(data);
-                lineupInstance = lineupMgr.getInstance();
             }
             if (graphicWalkerMgr && graphicWalkerMgr.hasRenderedData) {
                 graphicWalkerMgr.render(data);
@@ -371,6 +401,7 @@ document.addEventListener('DOMContentLoaded', () => {
         autoExploreCtrl.startRun(focusPrompt);
     };
     const tutorialOverlay = new TutorialOverlay();
+    if (!hostEnableTutorial) tutorialOverlay.disabled = true;
     // Initialize modules
     lineupMgr.init();
     mermaidMgr.init();
@@ -385,10 +416,13 @@ document.addEventListener('DOMContentLoaded', () => {
         onAuthError: () => inspectorDrawer?.open('model')
     });
     dataViewMgr.init();
-    Promise.all([agentInitPromise, settingsMgr.init()]).then(() => {
+    const bootReadyPromise = Promise.all([agentInitPromise, settingsMgr.init()]).then(() => {
         agentMgr.syncLocalStatus(settingsMgr.serverSettings);
+        emitHostEvent('ready', { embedded: isEmbedded, readOnly: hostReadOnly });
     });
-    tutorialOverlay.maybeStartForFirstVisit();
+    if (hostEnableTutorial) {
+        tutorialOverlay.maybeStartForFirstVisit();
+    }
 
     window.addEventListener('dataviz:storage-version-error', () => {
         showToast('Storage updated in another tab. Reload to sync chat history.', 'warning');
@@ -536,7 +570,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function setActiveView(targetContainer, targetButton) {
         if (emptyStateContainer) emptyStateContainer.classList.add('hidden');
         if (welcomeReturnBtn) welcomeReturnBtn.classList.add('hidden');
-        if (window.location.pathname === '/welcome') {
+        if (hostManageHistory && window.location.pathname === '/welcome') {
             window.history.pushState({ view: 'workspace' }, '', '/');
         }
         if (targetContainer === canvasContainer) {
@@ -583,13 +617,13 @@ document.addEventListener('DOMContentLoaded', () => {
         if (welcomeReturnBtn) {
             welcomeReturnBtn.classList.toggle('hidden', getData().length === 0);
         }
-        if (pushHistory && window.location.pathname !== '/welcome') {
+        if (hostManageHistory && pushHistory && window.location.pathname !== '/welcome') {
             window.history.pushState({ view: 'welcome' }, '', '/welcome');
         }
     }
 
     function leaveWelcomeView({ pushHistory = true, targetView = null } = {}) {
-        if (pushHistory && window.location.pathname === '/welcome') {
+        if (hostManageHistory && pushHistory && window.location.pathname === '/welcome') {
             window.history.pushState({ view: 'workspace' }, '', '/');
         }
         if (getData().length > 0) {
@@ -601,13 +635,18 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function showLineup() {
-        if (getData().length === 0) return;
+        const data = getData();
+        if (data.length === 0) return;
         currentActiveView = 'lineup';
         lastWorkspaceView = 'lineup';
         setActiveView(lineupContainer, showLineupBtn);
         if (sanddanceMgr.toolbar) sanddanceMgr.toolbar.classList.add('hidden');
-        lineupMgr.update();
-        lineupMgr.adjustColumnWidths();
+        if (!lineupMgr.getInstance() && window.LineUpJS && lineupRoot) {
+            lineupMgr.render(data);
+        } else {
+            lineupMgr.update();
+            lineupMgr.adjustColumnWidths();
+        }
     }
 
     function showGraphicWalker() {
@@ -751,29 +790,30 @@ document.addEventListener('DOMContentLoaded', () => {
         const data = getData();
         if (!window.LineUpJS || !lineupRoot || data.length === 0) return;
         lineupMgr.restore(dump, data);
-        lineupInstance = lineupMgr.getInstance();
     }
 
     // Brand / Welcome route navigation
     if (headerBrandBtn) {
         headerBrandBtn.addEventListener('click', () => {
-            openWelcomeView({ pushHistory: true });
+            openWelcomeView({ pushHistory: hostManageHistory });
         });
     }
     if (welcomeReturnBtn) {
         welcomeReturnBtn.addEventListener('click', () => {
-            leaveWelcomeView({ pushHistory: true });
+            leaveWelcomeView({ pushHistory: hostManageHistory });
         });
     }
-    window.addEventListener('popstate', () => {
-        if (window.location.pathname === '/welcome') {
-            openWelcomeView({ pushHistory: false });
-        } else if (getData().length > 0) {
-            leaveWelcomeView({ pushHistory: false });
-        } else {
-            showEmptyState();
-        }
-    });
+    if (hostManageHistory) {
+        window.addEventListener('popstate', () => {
+            if (window.location.pathname === '/welcome') {
+                openWelcomeView({ pushHistory: false });
+            } else if (getData().length > 0) {
+                leaveWelcomeView({ pushHistory: false });
+            } else {
+                showEmptyState();
+            }
+        });
+    }
 
     // View switcher button clicks
     if (showLineupBtn) showLineupBtn.addEventListener('click', () => { if (getData().length > 0) showLineup(); });
@@ -1139,11 +1179,13 @@ document.addEventListener('DOMContentLoaded', () => {
         if (sankeyMgr.textEditor) {
             sankeyMgr.textEditor.value = '';
         }
-        if (mermaidMgr.presetSelect && mermaidMgr.presetSelect.value === 'xychart') {
-            mermaidMgr.generateFromData();
-        }
-        if (!vegaMgr.getSpecText()?.trim()) {
-            vegaMgr.loadSensibleDefaults();
+        if (!skipInitialRender) {
+            if (mermaidMgr.presetSelect && mermaidMgr.presetSelect.value === 'xychart') {
+                mermaidMgr.generateFromData();
+            }
+            if (!vegaMgr.getSpecText()?.trim()) {
+                vegaMgr.loadSensibleDefaults();
+            }
         }
 
         if (data && data.length > 0) {
@@ -1157,7 +1199,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (!skipInitialRender && window.LineUpJS && lineupRoot) {
             lineupMgr.render(data);
-            lineupInstance = lineupMgr.getInstance();
         }
 
         if (!skipInitialRender) {
@@ -1165,7 +1206,15 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         canvasMgr.refreshCardBadges?.(getLiveColumns(), validateCardColumns);
-        autoExploreCtrl.onDatasetLoaded();
+        if (!skipInitialRender) {
+            autoExploreCtrl.onDatasetLoaded();
+        }
+        emitHostEvent('dataset-change', {
+            name: resolvedName,
+            rowCount: data ? data.length : 0,
+            columns: getLiveColumns(),
+            mutationType: 'replace'
+        });
         toggleLoading(false);
     };
 
@@ -1200,12 +1249,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const resetView = () => {
         lineupMgr.destroy();
-        lineupInstance = null;
 
         graphicWalkerMgr.reset();
         sanddanceMgr.reset();
         sankeyMgr.reset();
         mermaidMgr.reset();
+        if (typeof vegaMgr.reset === 'function') vegaMgr.reset();
         if (canvasMgr && typeof canvasMgr.reset === 'function') {
             canvasMgr.reset();
         }
@@ -1600,19 +1649,22 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    // Global paste handler to import tabular data directly with Ctrl+V / Cmd+V
-    window.addEventListener('paste', (event) => {
-        const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
-        if (activeTag === 'input' || activeTag === 'textarea' || document.activeElement?.isContentEditable) {
-            return;
-        }
-        const pasteData = event.clipboardData ? event.clipboardData.getData('text') : '';
-        if (pasteData && pasteData.trim() && pasteData.trim().includes('\n')) {
-            event.preventDefault();
-            const file = new File([pasteData.trim()], 'clipboard.csv', { type: 'text/csv' });
-            openImportModal(file);
-        }
-    });
+    // Global paste handler to import tabular data directly with Ctrl+V / Cmd+V (standalone mode)
+    if (hostEnableGlobalPaste) {
+        window.addEventListener('paste', (event) => {
+            if (hostReadOnly) return;
+            const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
+            if (activeTag === 'input' || activeTag === 'textarea' || document.activeElement?.isContentEditable) {
+                return;
+            }
+            const pasteData = event.clipboardData ? event.clipboardData.getData('text') : '';
+            if (pasteData && pasteData.trim() && pasteData.trim().includes('\n')) {
+                event.preventDefault();
+                const file = new File([pasteData.trim()], 'clipboard.csv', { type: 'text/csv' });
+                openImportModal(file);
+            }
+        });
+    }
 
     // Generic Markdown Viewer Modal / Container Loader
     const loadMarkdownIntoBody = async (modalBody, endpoint, label) => {
@@ -1855,6 +1907,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function handleSessionFile(file) {
         if (!file) return;
+        // Clear any staged dataset upload from a previously selected session file.
+        sessionCandidateData = null;
+        sessionCandidateInDuckDB = false;
         const reader = new FileReader();
         reader.onload = (e) => {
             try {
@@ -1944,13 +1999,34 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    const buildCurrentSessionObject = () => serializeSession({
+        currentData: getData(),
+        datasetName: getDatasetName(),
+        activeView: currentActiveView,
+        activePlotType: typeof lastPlotEngine !== 'undefined' ? lastPlotEngine : null,
+        agentOpen: Boolean(agentContainer && !agentContainer.classList.contains('hidden')),
+        managers: {
+            lineup: lineupMgr,
+            graphicWalker: graphicWalkerMgr,
+            sanddance: sanddanceMgr,
+            sankey: sankeyMgr,
+            mermaid: mermaidMgr,
+            vega: vegaMgr,
+            agent: agentMgr,
+            canvas: canvasMgr
+        },
+        lineupInstance: lineupMgr.getInstance()
+    });
+
     const triggerExportSession = () => {
         try {
             exportSession({
                 currentData: getData(),
                 datasetName: getDatasetName(),
                 activeView: currentActiveView,
+                agentOpen: Boolean(agentContainer && !agentContainer.classList.contains('hidden')),
                 managers: {
+                    lineup: lineupMgr,
                     graphicWalker: graphicWalkerMgr,
                     sanddance: sanddanceMgr,
                     sankey: sankeyMgr,
@@ -1959,11 +2035,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     agent: agentMgr,
                     canvas: canvasMgr
                 },
-                lineupInstance,
-                duckdbEngine
+                lineupInstance: lineupMgr.getInstance()
             });
         } catch (err) {
-            alert(err.message || 'Failed to export session.');
+            showToast(err.message || 'Failed to export session.', 'error');
         }
     };
 
@@ -2028,8 +2103,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         skipInitialRender: true
                     });
                 }
-                await restoreSessionState(loadedSessionObj, {
-                    duckdbEngine,
+                const restoreResult = await restoreSessionState(loadedSessionObj, {
+                    resetMissingTools: true,
                     managers: {
                         graphicWalker: graphicWalkerMgr,
                         sanddance: sanddanceMgr,
@@ -2042,11 +2117,18 @@ document.addEventListener('DOMContentLoaded', () => {
                     restoreLineup: restoreLineupWithDump,
                     activateView: activateViewByName
                 });
+                agentMgr.refreshCharts?.();
                 canvasMgr.refreshCardBadges?.(getLiveColumns(), validateCardColumns);
+                if (restoreResult && !restoreResult.ok) {
+                    const failedTools = restoreResult.errors.map(e => e.tool).join(', ');
+                    showToast(`Session restored with errors in: ${failedTools}`, 'warning');
+                    emitHostEvent('error', { phase: 'restore', errors: restoreResult.errors });
+                }
                 inspectorDrawer?.close();
             } catch (err) {
                 console.error('Error restoring session state:', err);
-                alert('Failed to restore session: ' + err.message);
+                showToast('Failed to restore session: ' + (err.message || err), 'error');
+                emitHostEvent('error', { phase: 'restore', error: String(err?.message || err) });
             } finally {
                 toggleLoading(false);
             }
@@ -2067,7 +2149,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const state = isTable
                 ? (typeof lineupMgr.dumpState === 'function'
                     ? lineupMgr.dumpState()
-                    : (lineupInstance && typeof lineupInstance.dump === 'function' ? lineupInstance.dump() : null))
+                    : (lineupMgr.getInstance()?.dump?.() || null))
                 : graphicWalkerMgr.exportState();
 
             const chips = isTable
@@ -2134,6 +2216,164 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    function applyReadOnlyMode(flag) {
+        hostReadOnly = Boolean(flag);
+        document.body.classList.toggle('is-readonly', hostReadOnly);
+        canvasMgr.setReadOnly?.(hostReadOnly);
+        [setDataButton, dummyDataButton, resetButton, pinViewToCanvasBtn].forEach(btn => {
+            if (btn) btn.disabled = hostReadOnly;
+        });
+        if (hostReadOnly) {
+            dataViewMgr.disable?.();
+        } else if (getData().length > 0) {
+            dataViewMgr.enable?.();
+        }
+    }
+
+    // First-class host integration seam (eliminates DOM file-input/blob monkey-patching in wrappers).
+    const datavizHost = {
+        whenReady: () => bootReadyPromise,
+        async loadDataset(rows, { name = 'dataset.csv', resetTools = false, initialView = 'lineup', alreadyInDuckDB = false, skipInitialRender = false } = {}) {
+            await bootReadyPromise;
+            if (!Array.isArray(rows) || rows.length === 0) {
+                throw new Error('Dataset must be a non-empty array of row objects.');
+            }
+            if (resetTools) {
+                lineupMgr.destroy();
+                graphicWalkerMgr.reset();
+                sanddanceMgr.reset();
+                sankeyMgr.reset();
+                mermaidMgr.reset();
+                vegaMgr.reset?.();
+                canvasMgr.reset?.();
+            }
+            await processAndRenderData(rows, name, { alreadyInDuckDB, skipInitialRender });
+            if (!skipInitialRender && initialView) {
+                activateViewByName(initialView);
+            }
+            if (hostReadOnly) applyReadOnlyMode(true);
+            return { name, rowCount: rows.length, columns: getLiveColumns() };
+        },
+        async loadCsvText(csvText, { name = 'dataset.csv', resetTools = false, initialView = 'lineup', skipInitialRender = false } = {}) {
+            await bootReadyPromise;
+            const file = new File([csvText], name, { type: 'text/csv' });
+            const { rows, alreadyInDuckDB } = await processFullCSV(file, { delimiter: '', decimalSeparator: 'auto' }, toggleLoading);
+            return this.loadDataset(rows, { name, resetTools, initialView, alreadyInDuckDB, skipInitialRender });
+        },
+        exportSession() {
+            return buildCurrentSessionObject();
+        },
+        validateSession(session, rows = null) {
+            return validateDatasetForSession(session, rows || getData());
+        },
+        async restoreSession(session, { rows = null, csvText = null, datasetName = null, resetMissingTools = true } = {}) {
+            await bootReadyPromise;
+            if (csvText) {
+                const name = datasetName || session?.datasetSchema?.name || 'dataset.csv';
+                await this.loadCsvText(csvText, { name, skipInitialRender: true });
+            } else if (rows) {
+                const name = datasetName || session?.datasetSchema?.name || 'dataset.csv';
+                await this.loadDataset(rows, { name, skipInitialRender: true });
+            }
+            const result = await restoreSessionState(session, {
+                resetMissingTools,
+                managers: {
+                    graphicWalker: graphicWalkerMgr,
+                    sanddance: sanddanceMgr,
+                    sankey: sankeyMgr,
+                    mermaid: mermaidMgr,
+                    vega: vegaMgr,
+                    agent: agentMgr,
+                    canvas: canvasMgr
+                },
+                restoreLineup: restoreLineupWithDump,
+                activateView: activateViewByName
+            });
+            agentMgr.refreshCharts?.();
+            canvasMgr.refreshCardBadges?.(getLiveColumns(), validateCardColumns);
+            if (session?.agentOpen) toggleAgent(true);
+            if (hostReadOnly) applyReadOnlyMode(true);
+            return result;
+        },
+        getCanvasState() {
+            return canvasMgr.exportState();
+        },
+        setCanvasState(canvasState, { activate = false } = {}) {
+            canvasMgr.importState(canvasState || { version: 1, viewport: { panX: 0, panY: 0, zoom: 1.0 }, cards: [] });
+            canvasMgr.refreshCardBadges?.(getLiveColumns(), validateCardColumns);
+            if (activate) activateViewByName('canvas');
+            return { ok: true };
+        },
+        async setActiveView(viewName) {
+            activateViewByName(viewName);
+            emitHostEvent('view-change', { view: viewName });
+        },
+        setReadOnly(flag) {
+            applyReadOnlyMode(flag);
+        },
+        async reset() {
+            resetView();
+            if (window.duckdbEngine) {
+                await window.duckdbEngine.clear().catch(() => { });
+            }
+        },
+        on(eventName, handler) {
+            const listener = (e) => handler(e.detail);
+            hostEventTarget.addEventListener(eventName, listener);
+            return () => hostEventTarget.removeEventListener(eventName, listener);
+        }
+    };
+    window.datavizHost = datavizHost;
+
+    // Same-origin postMessage command handler for iframe wrappers.
+    window.addEventListener('message', async (event) => {
+        if (event.origin !== window.location.origin) return;
+        const msg = event.data;
+        if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string' || !msg.type.startsWith('dataviz:')) return;
+        if (msg.type === 'dataviz:event' || msg.type === 'dataviz:response') return;
+        const reply = (ok, data, error = null) => {
+            if (event.source && typeof event.source.postMessage === 'function') {
+                event.source.postMessage({ type: 'dataviz:response', requestId: msg.requestId, ok, data, error }, event.origin);
+            }
+        };
+        try {
+            switch (msg.type) {
+                case 'dataviz:load-csv':
+                    reply(true, await datavizHost.loadCsvText(msg.csvText, msg.options || {}));
+                    break;
+                case 'dataviz:restore-session':
+                    reply(true, await datavizHost.restoreSession(msg.session, msg.options || {}));
+                    break;
+                case 'dataviz:export-session':
+                    reply(true, datavizHost.exportSession());
+                    break;
+                case 'dataviz:get-canvas':
+                    reply(true, datavizHost.getCanvasState());
+                    break;
+                case 'dataviz:set-canvas':
+                    reply(true, datavizHost.setCanvasState(msg.canvasState, msg.options || {}));
+                    break;
+                case 'dataviz:set-readonly':
+                    datavizHost.setReadOnly(msg.readOnly);
+                    reply(true, { readOnly: hostReadOnly });
+                    break;
+                case 'dataviz:set-view':
+                    await datavizHost.setActiveView(msg.view);
+                    reply(true, { view: msg.view });
+                    break;
+                case 'dataviz:reset':
+                    await datavizHost.reset();
+                    reply(true, { ok: true });
+                    break;
+                default:
+                    reply(false, null, `Unknown command: ${msg.type}`);
+            }
+        } catch (err) {
+            reply(false, null, String(err?.message || err));
+        }
+    });
+
     // Initial state
     resetView();
+    if (hostReadOnly) applyReadOnlyMode(true);
 });

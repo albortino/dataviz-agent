@@ -105,15 +105,13 @@ export const detectType = (value, decimalSeparator = 'auto') => {
         return 'Time';
     }
 
-    // Date or DateTime detection
-    if (cleanVal.length >= 6 && /[\/\-\.]/.test(cleanVal) && !isNaN(Date.parse(cleanVal))) {
-        const sepCount = (cleanVal.match(/[\/\-\.]/g) || []).length;
-        if (sepCount >= 2) {
-            if (/:/.test(cleanVal)) {
-                return 'DateTime';
-            }
-            return 'Date';
-        }
+    // Preserve leading-zero identifiers (ZIP codes, IDs) as String.
+    if (/^[+-]?0\d+$/.test(cleanVal)) return 'String';
+
+    // Date or DateTime detection (strict calendar-like formats so version strings stay String).
+    const looksLikeDate = /^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[/.\-]\d{1,2}[/.\-]\d{4})(?:[T\s]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(cleanVal);
+    if (looksLikeDate && !isNaN(Date.parse(cleanVal))) {
+        return /:/.test(cleanVal) ? 'DateTime' : 'Date';
     }
 
     if (parseNumericValue(cleanVal, decimalSeparator) !== null) {
@@ -151,12 +149,15 @@ export const parseValue = (value, type, decimalSeparator = 'auto') => {
     }
 
     if (type === 'Date') {
+        const raw = String(value).trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
         const parsed = new Date(value);
         if (isNaN(parsed.getTime())) return value;
-        // Store standardized YYYY-MM-DD string so table visualization works cleanly
-        const year = parsed.getFullYear();
-        const month = String(parsed.getMonth() + 1).padStart(2, '0');
-        const day = String(parsed.getDate()).padStart(2, '0');
+        // Use UTC getters for ISO strings to prevent timezone off-by-one day shift.
+        const useUtc = /^\d{4}-\d{2}-\d{2}(?:[T\s]|$)/.test(raw);
+        const year = useUtc ? parsed.getUTCFullYear() : parsed.getFullYear();
+        const month = String((useUtc ? parsed.getUTCMonth() : parsed.getMonth()) + 1).padStart(2, '0');
+        const day = String(useUtc ? parsed.getUTCDate() : parsed.getDate()).padStart(2, '0');
         return `${year}-${month}-${day}`;
     }
 
@@ -176,23 +177,42 @@ export const parseValue = (value, type, decimalSeparator = 'auto') => {
 
 export const aggregateValues = (values, func) => {
     if (!values || values.length === 0) return 0;
-    const numVals = values.map(v => {
-        const n = parseFloat(v);
-        return isNaN(n) ? 0 : n;
-    });
+    if (func === 'count' || func === undefined || func === null) {
+        return values.length;
+    }
+
+    const numVals = [];
+    for (let i = 0; i < values.length; i++) {
+        const raw = values[i];
+        if (raw === null || raw === undefined || raw === '') continue;
+        const n = typeof raw === 'number' ? raw : parseFloat(raw);
+        if (Number.isFinite(n)) numVals.push(n);
+    }
+    if (numVals.length === 0) return 0;
 
     switch (func) {
         case 'none':
-            return numVals.length > 0 ? numVals[0] : 0;
-        case 'sum':
-            return numVals.reduce((acc, v) => acc + v, 0);
-        case 'mean':
-            return numVals.length > 0 ? numVals.reduce((acc, v) => acc + v, 0) / numVals.length : 0;
-        case 'min':
-            return numVals.length > 0 ? Math.min(...numVals) : 0;
-        case 'max':
-            return numVals.length > 0 ? Math.max(...numVals) : 0;
-        case 'count':
+            return numVals[0];
+        case 'sum': {
+            let total = 0;
+            for (let i = 0; i < numVals.length; i++) total += numVals[i];
+            return total;
+        }
+        case 'mean': {
+            let total = 0;
+            for (let i = 0; i < numVals.length; i++) total += numVals[i];
+            return total / numVals.length;
+        }
+        case 'min': {
+            let minVal = numVals[0];
+            for (let i = 1; i < numVals.length; i++) if (numVals[i] < minVal) minVal = numVals[i];
+            return minVal;
+        }
+        case 'max': {
+            let maxVal = numVals[0];
+            for (let i = 1; i < numVals.length; i++) if (numVals[i] > maxVal) maxVal = numVals[i];
+            return maxVal;
+        }
         default:
             return values.length;
     }
@@ -201,68 +221,71 @@ export const aggregateValues = (values, func) => {
 export const processFullCSV = async (file, config = {}, onLoadingChange) => {
     if (typeof onLoadingChange === 'function') onLoadingChange(true);
     const decimalSeparator = config.decimalSeparator || 'auto';
-
-    // 1. Primary Engine: DuckDB-Wasm in Web Worker
     try {
-        await duckdbEngine.loadCSV(file, {
-            delimiter: config.delimiter,
-            decimalSeparator,
-            types: config.types,
-            selectedColumns: config.selectedColumns,
-            inferTypes: (sampleRows, cols) => Object.fromEntries(
-                cols.map(c => [c, detectColumnType(sampleRows.map(r => r[c]), decimalSeparator)])
-            )
-        });
+        // 1. Primary Engine: DuckDB-Wasm in Web Worker
+        try {
+            await duckdbEngine.loadCSV(file, {
+                delimiter: config.delimiter,
+                decimalSeparator,
+                types: config.types,
+                selectedColumns: config.selectedColumns,
+                inferTypes: (sampleRows, cols) => Object.fromEntries(
+                    cols.map(c => [c, detectColumnType(sampleRows.map(r => r[c]), decimalSeparator)])
+                )
+            });
 
-        const selectedCols = config.selectedColumns || (config.types ? Object.keys(config.types) : null);
-        const safeSelect = (selectedCols && selectedCols.length > 0)
-            ? selectedCols.map(c => `"${c.replace(/"/g, '""')}"`).join(', ')
-            : '*';
+            const selectedCols = config.selectedColumns || (config.types ? Object.keys(config.types) : null);
+            const safeSelect = (selectedCols && selectedCols.length > 0)
+                ? selectedCols.map(c => `"${c.replace(/"/g, '""')}"`).join(', ')
+                : '*';
 
-        const table = await duckdbEngine.query(`SELECT ${safeSelect} FROM dataset;`);
-        const processedData = tableToObjects(table);
-        return { rows: processedData, alreadyInDuckDB: true };
-    } catch (err) {
-        console.warn('[DuckDB] Failed to load into DuckDB-Wasm, falling back to PapaParse:', err);
-    }
-
-    // 2. Fallback Engine: PapaParse
-    return new Promise((resolve, reject) => {
-        if (!window.Papa) {
-            reject(new Error("PapaParse library is not loaded"));
-            return;
+            const table = await duckdbEngine.query(`SELECT ${safeSelect} FROM dataset;`);
+            const processedData = tableToObjects(table);
+            return { rows: processedData, alreadyInDuckDB: true };
+        } catch (err) {
+            console.warn('[DuckDB] Failed to load into DuckDB-Wasm, falling back to PapaParse:', err);
         }
-        window.Papa.parse(file, {
-            header: true,
-            skipEmptyLines: true,
-            delimiter: config.delimiter,
-            complete: (results) => {
-                const rawData = results.data || [];
-                const fields = results.meta?.fields || (rawData[0] ? Object.keys(rawData[0]) : []);
-                const selectedCols = config.selectedColumns
-                    || (config.types ? Object.keys(config.types) : fields);
-                const sampleSlice = rawData.slice(0, 50);
-                const inferredTypes = config.types || Object.fromEntries(
-                    selectedCols.map(c => [c, detectColumnType(sampleSlice.map(r => r[c]), decimalSeparator)])
-                );
-                const len = rawData.length;
-                const processedData = new Array(len);
-                for (let i = 0; i < len; i++) {
-                    const row = rawData[i];
-                    const newRow = {};
-                    for (let j = 0; j < selectedCols.length; j++) {
-                        const col = selectedCols[j];
-                        const type = inferredTypes[col] || 'String';
-                        newRow[col] = parseValue(row[col], type, decimalSeparator);
+
+        // 2. Fallback Engine: PapaParse
+        return await new Promise((resolve, reject) => {
+            if (!window.Papa) {
+                reject(new Error("PapaParse library is not loaded"));
+                return;
+            }
+            window.Papa.parse(file, {
+                header: true,
+                skipEmptyLines: true,
+                delimiter: config.delimiter,
+                complete: (results) => {
+                    const rawData = results.data || [];
+                    const fields = results.meta?.fields || (rawData[0] ? Object.keys(rawData[0]) : []);
+                    const selectedCols = config.selectedColumns
+                        || (config.types ? Object.keys(config.types) : fields);
+                    const sampleSlice = rawData.slice(0, 500);
+                    const inferredTypes = config.types || Object.fromEntries(
+                        selectedCols.map(c => [c, detectColumnType(sampleSlice.map(r => r[c]), decimalSeparator)])
+                    );
+                    const len = rawData.length;
+                    const processedData = new Array(len);
+                    for (let i = 0; i < len; i++) {
+                        const row = rawData[i];
+                        const newRow = {};
+                        for (let j = 0; j < selectedCols.length; j++) {
+                            const col = selectedCols[j];
+                            const type = inferredTypes[col] || 'String';
+                            newRow[col] = parseValue(row[col], type, decimalSeparator);
+                        }
+                        processedData[i] = newRow;
                     }
-                    processedData[i] = newRow;
-                }
-                results.data = null;
-                resolve({ rows: processedData, alreadyInDuckDB: false });
-            },
-            error: (error) => reject(error),
+                    results.data = null;
+                    resolve({ rows: processedData, alreadyInDuckDB: false });
+                },
+                error: (error) => reject(error),
+            });
         });
-    });
+    } finally {
+        if (typeof onLoadingChange === 'function') onLoadingChange(false);
+    }
 };
 
 /**
@@ -283,7 +306,7 @@ export function aggregateFlows(data, { sourceCol, targetCol, valCol, aggFunc = '
     const hasOverlap = Array.from(srcValues).some(v => tgtValues.has(v));
     const shouldDisambiguate = disambiguate && hasOverlap;
 
-    const flowAgg = {};
+    const flowAgg = new Map();
     data.forEach(row => {
         let s = String(row[sourceCol] ?? '').trim();
         let t = String(row[targetCol] ?? '').trim();
@@ -294,21 +317,36 @@ export function aggregateFlows(data, { sourceCol, targetCol, valCol, aggFunc = '
             t = `${t} (${targetCol})`;
         }
 
-        const key = `${s}___${t}`;
         let val = 1;
-        if (valCol && row[valCol] !== undefined && row[valCol] !== null) {
+        if (valCol) {
+            if (row[valCol] === undefined || row[valCol] === null || row[valCol] === '') return;
             const parsed = parseFloat(row[valCol]);
-            val = isNaN(parsed) ? 1 : Math.max(0, parsed);
+            if (!Number.isFinite(parsed)) return;
+            val = Math.max(0, parsed);
         }
-        if (!flowAgg[key]) flowAgg[key] = [];
-        flowAgg[key].push(val);
+
+        let targets = flowAgg.get(s);
+        if (!targets) {
+            targets = new Map();
+            flowAgg.set(s, targets);
+        }
+        let bucket = targets.get(t);
+        if (!bucket) {
+            bucket = [];
+            targets.set(t, bucket);
+        }
+        bucket.push(val);
     });
 
-    const flows = Object.entries(flowAgg).map(([key, vals]) => {
-        const [source, target] = key.split('___');
-        const computedVal = aggFunc === 'none' ? (vals[0] ?? 1) : aggregateValues(vals, aggFunc);
-        return { source, target, value: Math.round(computedVal * 100) / 100 };
-    }).filter(f => f.value > 0);
+    const flows = [];
+    for (const [source, targets] of flowAgg.entries()) {
+        for (const [target, vals] of targets.entries()) {
+            const computedVal = aggFunc === 'none' ? (vals[0] ?? 0) : aggregateValues(vals, aggFunc);
+            if (computedVal > 0) {
+                flows.push({ source, target, value: computedVal });
+            }
+        }
+    }
 
     flows.sort((a, b) => b.value - a.value);
     return typeof limit === 'number' && limit > 0 ? flows.slice(0, limit) : flows;

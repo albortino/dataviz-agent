@@ -1032,6 +1032,14 @@ export class SandDanceManager {
             window.removeEventListener('mousemove', this._onWindowMouseMove);
             this._onWindowMouseMove = null;
         }
+        if (this.activeTooltipEl) {
+            this.activeTooltipEl.remove();
+            this.activeTooltipEl = null;
+        }
+        if (this.viewer && typeof this.viewer.finalize === 'function') {
+            try { this.viewer.finalize(); } catch { }
+            this.viewer = null;
+        }
     }
 
     exportState() {
@@ -1072,8 +1080,11 @@ export class SandDanceManager {
             this.tooltipsEnabled = !!state.tooltips;
             this.tooltipCheck.checked = !!state.tooltips;
         }
+        this._disaggregateCapped = false;
         this.updateLabelsForChartType();
         this.updateTotalStyleVisibility();
-        this.render();
+        if (this.container && !this.container.classList.contains('hidden')) {
+            this.render();
+        }
     }
 }

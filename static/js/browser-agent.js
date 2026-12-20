@@ -4,7 +4,7 @@
  * Enables VPN-restricted private Azure OpenAI, OpenAI-compatible, and Anthropic endpoints to communicate with DuckDB-Wasm.
  */
 
-import { quoteIdent } from './duckdb-engine.js';
+import { quoteIdent, formatTableIdent } from './duckdb-engine.js';
 import { LlmAuthError, extractCodeFence } from './studio-utils.js';
 
 /**
@@ -152,14 +152,19 @@ export async function validateBrowserDirectConnection({ apiKey, baseUrl, model, 
             return { valid: false, error: `Deployment '${mdl}' not found (404).`, model: mdl };
         } else {
             if (resp.status === 400) {
-                return { valid: true, model: mdl, provider_url: url };
+                const errData = await resp.json().catch(() => ({}));
+                const errText = String(errData?.error?.message || errData?.detail || '').toLowerCase();
+                if (errText.includes('max_tokens') || errText.includes('max_completion_tokens')) {
+                    return { valid: true, model: mdl, provider_url: url };
+                }
+                return { valid: false, error: errData?.error?.message || errData?.detail || 'Bad request (400).', model: mdl };
             }
             return { valid: false, error: `Provider error (${resp.status})`, model: mdl };
         }
     } catch (e) {
         clearTimeout(timer);
         if (e.name === 'AbortError') {
-            return { valid: false, error: 'Timeout after 6s', model: mdl, timeout: true };
+            return { valid: false, error: `Timeout after ${Math.round(timeout / 1000)}s`, model: mdl, timeout: true };
         }
         return {
             valid: false,
@@ -410,7 +415,22 @@ export async function executeBrowserTool(callName, callArgs, duckdbEngine) {
 
     switch (callName) {
         case 'execute_sql': {
-            const query = args.query || args.sql || '';
+            const query = String(args.query || args.sql || '').trim();
+            // Strip leading SQL comments before enforcing read-only statement allowlist.
+            const stripped = query
+                .replace(/\/\*[\s\S]*?\*\//g, ' ')
+                .replace(/--[^\n]*/g, ' ')
+                .trim();
+            const firstWord = (stripped.split(/\s+/)[0] || '').toUpperCase();
+            const allowedRead = new Set(['SELECT', 'WITH', 'DESCRIBE', 'SHOW', 'PRAGMA', 'EXPLAIN']);
+            if (!allowedRead.has(firstWord)) {
+                return `Error: execute_sql only permits read-only queries (${Array.from(allowedRead).join(', ')}).`;
+            }
+            const withoutStrings = stripped.replace(/'(?:''|[^'])*'/g, '');
+            const trimmedSemi = withoutStrings.replace(/;\s*$/, '');
+            if (trimmedSemi.includes(';')) {
+                return 'Error: Multiple SQL statements are not permitted in execute_sql.';
+            }
             return await duckdbEngine.executeSQL(query);
         }
         case 'propose_column': {
@@ -444,19 +464,27 @@ export async function executeBrowserTool(callName, callArgs, duckdbEngine) {
             const col = args.column || (args.columns && args.columns[0]);
             if (!col) return 'Error: column not specified';
             const qCol = quoteIdent(col);
-            const rows = await duckdbEngine.queryRows(`SELECT DISTINCT ${qCol} FROM dataset WHERE ${qCol} IS NOT NULL LIMIT 50;`);
-            return JSON.stringify(rows.map(r => r[col]), null, 2);
+            const tbl = formatTableIdent(duckdbEngine.tableName || 'dataset');
+            const limit = Math.max(1, Math.min(500, Number(args.limit) || 100));
+            const rows = await duckdbEngine.queryRows(`SELECT ${qCol} AS val, COUNT(*) AS cnt FROM ${tbl} WHERE ${qCol} IS NOT NULL GROUP BY 1 ORDER BY cnt DESC LIMIT ${limit};`);
+            const countRows = await duckdbEngine.queryRows(`SELECT COUNT(DISTINCT ${qCol}) AS total_distinct FROM ${tbl} WHERE ${qCol} IS NOT NULL;`);
+            const totalDistinct = Number(countRows[0]?.total_distinct || rows.length);
+            const vals = rows.map(r => r.val ?? r[col]);
+            if (totalDistinct > vals.length) {
+                return JSON.stringify(vals, null, 2) + `\n[Showing top ${vals.length} of ${totalDistinct} distinct values by frequency]`;
+            }
+            return JSON.stringify(vals, null, 2);
         }
         case 'calculate_sum': {
             const col = args.column || (args.columns && args.columns[0]);
             if (!col) return 'Error: column not specified';
-            const rows = await duckdbEngine.queryRows(`SELECT SUM(${quoteIdent(col)}) AS total FROM dataset;`);
+            const rows = await duckdbEngine.queryRows(`SELECT SUM(${quoteIdent(col)}) AS total FROM ${formatTableIdent(duckdbEngine.tableName || 'dataset')};`);
             return JSON.stringify(rows[0] || {}, null, 2);
         }
         case 'calculate_mean': {
             const col = args.column || (args.columns && args.columns[0]);
             if (!col) return 'Error: column not specified';
-            const rows = await duckdbEngine.queryRows(`SELECT AVG(${quoteIdent(col)}) AS mean FROM dataset;`);
+            const rows = await duckdbEngine.queryRows(`SELECT AVG(${quoteIdent(col)}) AS mean FROM ${formatTableIdent(duckdbEngine.tableName || 'dataset')};`);
             return JSON.stringify(rows[0] || {}, null, 2);
         }
         case 'get_group_summary': {
@@ -469,8 +497,15 @@ export async function executeBrowserTool(callName, callArgs, duckdbEngine) {
                 return `Error: unsupported agg_func '${args.agg_func}'. Allowed: ${Array.from(ALLOWED_AGG_FUNCS).join(', ')}`;
             }
             const qGrp = quoteIdent(grp);
-            const rows = await duckdbEngine.queryRows(`SELECT ${qGrp}, ${func}(${quoteIdent(aggCol)}) AS metric FROM dataset GROUP BY ${qGrp} ORDER BY metric DESC LIMIT 25;`);
-            return JSON.stringify(rows, null, 2);
+            const tbl = formatTableIdent(duckdbEngine.tableName || 'dataset');
+            const limit = Math.max(1, Math.min(500, Number(args.limit) || 50));
+            const rows = await duckdbEngine.queryRows(`SELECT ${qGrp}, ${func}(${quoteIdent(aggCol)}) AS metric FROM ${tbl} GROUP BY ${qGrp} ORDER BY metric DESC NULLS LAST LIMIT ${limit};`);
+            const countRows = await duckdbEngine.queryRows(`SELECT COUNT(DISTINCT ${qGrp}) AS total_groups FROM ${tbl};`);
+            const totalGroups = Number(countRows[0]?.total_groups || rows.length);
+            const text = JSON.stringify(rows, null, 2);
+            return totalGroups > rows.length
+                ? `${text}\n[Showing top ${rows.length} of ${totalGroups} groups]`
+                : text;
         }
         case 'list_columns': {
             const schema = await duckdbEngine.getSchema();
@@ -558,9 +593,25 @@ function toAnthropicMessages(openAiMessages = []) {
     const converted = [];
     let pendingToolResults = [];
 
+    const pushMerged = (role, blocks) => {
+        const clean = blocks.filter(Boolean);
+        if (clean.length === 0) return;
+        const last = converted[converted.length - 1];
+        if (last && last.role === role) {
+            const prev = Array.isArray(last.content)
+                ? last.content
+                : (last.content ? [{ type: 'text', text: String(last.content) }] : []);
+            last.content = [...prev, ...clean];
+        } else if (clean.length === 1 && clean[0].type === 'text') {
+            converted.push({ role, content: clean[0].text });
+        } else {
+            converted.push({ role, content: clean });
+        }
+    };
+
     const flushToolResults = () => {
         if (pendingToolResults.length > 0) {
-            converted.push({ role: 'user', content: pendingToolResults });
+            pushMerged('user', pendingToolResults);
             pendingToolResults = [];
         }
     };
@@ -601,15 +652,18 @@ function toAnthropicMessages(openAiMessages = []) {
                     input: parsedInput
                 });
             }
-            converted.push({ role: 'assistant', content: blocks });
+            pushMerged('assistant', blocks);
         } else {
-            converted.push({
-                role: msg.role === 'assistant' ? 'assistant' : 'user',
-                content: String(msg.content ?? '')
-            });
+            const text = String(msg.content ?? '').trim();
+            if (text) {
+                pushMerged(msg.role === 'assistant' ? 'assistant' : 'user', [{ type: 'text', text }]);
+            }
         }
     }
     flushToolResults();
+    while (converted.length > 0 && converted[0].role === 'assistant') {
+        converted.shift();
+    }
 
     return {
         system: systemParts.join('\n\n'),
@@ -663,26 +717,34 @@ async function fetchLlmJson({ url, headers, body, providerBaseUrl, abortSignal, 
             throw new Error(`LLM request timed out after ${Math.round(timeoutMs / 1000)}s.`);
         }
         if (fetchErr?.name === 'TypeError') {
+            reqAbort.cleanup();
             const origin = typeof window !== 'undefined' && window.location ? window.location.origin : 'unknown';
             throw new Error(
                 `Direct browser connection failed (Network or CORS error). ` +
                 `Ensure your machine is connected to the VPN and that CORS is enabled on ${providerBaseUrl} for origin "${origin}".`
             );
         }
+        reqAbort.cleanup();
         throw fetchErr;
     }
-    reqAbort.cleanup();
 
-    if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        const errDetail = errData.error?.message || errData.detail || `Provider error (${response.status}): ${response.statusText}`;
-        if (response.status === 401 || response.status === 403) {
-            throw new LlmAuthError(errDetail);
+    try {
+        if (!response.ok) {
+            const errData = await response.json().catch(() => ({}));
+            const errDetail = errData.error?.message || errData.detail || `Provider error (${response.status}): ${response.statusText}`;
+            if (response.status === 401 || response.status === 403) {
+                throw new LlmAuthError(errDetail);
+            }
+            throw new Error(`LLM Error: ${errDetail}`);
         }
-        throw new Error(`LLM Error: ${errDetail}`);
-    }
 
-    return { aborted: false, data: await response.json() };
+        const data = await response.json().catch(() => {
+            throw new Error('LLM provider returned invalid JSON response.');
+        });
+        return { aborted: false, data };
+    } finally {
+        reqAbort.cleanup();
+    }
 }
 
 /**
@@ -706,9 +768,9 @@ export async function generateBrowserCompletion({
     }
 
     const cfg = buildProviderRequestConfig({ apiKey: key, baseUrl: url, model, apiVersion });
-    const sampleRows = Array.isArray(sampleData) ? sampleData.slice(0, 20) : [];
+    const sampleRows = Array.isArray(sampleData) ? sampleData.slice(0, 100) : [];
     const sampleBlock = sampleRows.length > 0
-        ? `\n\nSample rows (${sampleRows.length}):\n${JSON.stringify(sampleRows)}`
+        ? `\n\nSample rows (${sampleRows.length}${Array.isArray(sampleData) && sampleData.length > sampleRows.length ? ` of ${sampleData.length}` : ''}):\n${JSON.stringify(sampleRows)}`
         : '';
     const userPrompt = `${systemPrompt || ''}${sampleBlock}`;
     const systemInstruction = 'You are a concise data visualization code generator. Follow all formatting instructions strictly.';
@@ -716,7 +778,7 @@ export async function generateBrowserCompletion({
     const requestBody = cfg.provider === 'anthropic'
         ? {
             model: cfg.model,
-            max_tokens: 4096,
+            max_tokens: 8192,
             temperature: 0.1,
             system: systemInstruction,
             messages: [{ role: 'user', content: userPrompt }]
@@ -769,6 +831,7 @@ export async function runBrowserDirectAgent({
     duckdbEngine,
     canvasTools = null,
     canvasMemory = '',
+    maxSteps: requestedMaxSteps = 10,
     onProgress,
     abortSignal
 }) {
@@ -848,7 +911,7 @@ ${modeInstructions}`;
     }
 
     const tools = getActiveBrowserTools(activeSkills);
-    const maxSteps = 10;
+    const maxSteps = Math.max(1, Math.min(30, Number(requestedMaxSteps) || 10));
     let vegaCardsCreated = 0;
     let autoChartNudgeSent = false;
     let lastToolCallKey = null;
@@ -856,7 +919,7 @@ ${modeInstructions}`;
 
     const loadDfHead = async () => {
         try {
-            return await duckdbEngine.queryRows('SELECT * FROM dataset LIMIT 5;');
+            return await duckdbEngine.queryRows(`SELECT * FROM ${formatTableIdent(duckdbEngine.tableName || 'dataset')} LIMIT 5;`);
         } catch {
             return [];
         }
@@ -872,10 +935,10 @@ ${modeInstructions}`;
 
         let msg;
         if (useServerProxy) {
-            const proxyBody = {
+                const proxyBody = {
                 messages,
                 temperature: 0.1,
-                max_tokens: 4096,
+                max_tokens: 8192,
                 api_key: apiKey || undefined,
                 base_url: url || undefined,
                 model: model || undefined,
@@ -902,9 +965,12 @@ ${modeInstructions}`;
             let requestBody;
             if (cfg.provider === 'anthropic') {
                 const anthropicPayload = toAnthropicMessages(messages);
+                const hasToolHistory = anthropicPayload.messages.some(m =>
+                    Array.isArray(m.content) && m.content.some(b => b.type === 'tool_use' || b.type === 'tool_result')
+                );
                 requestBody = {
                     model: cfg.model,
-                    max_tokens: 4096,
+                    max_tokens: 8192,
                     temperature: 0.1,
                     ...(anthropicPayload.system ? { system: anthropicPayload.system } : {}),
                     messages: anthropicPayload.messages
@@ -912,6 +978,10 @@ ${modeInstructions}`;
                 if (!isLastStep) {
                     requestBody.tools = toAnthropicTools(tools);
                     requestBody.tool_choice = toAnthropicToolChoice('auto');
+                } else if (hasToolHistory && tools.length > 0) {
+                    // Anthropic rejects tool_use/tool_result history when tools array is omitted.
+                    requestBody.tools = toAnthropicTools(tools);
+                    requestBody.tool_choice = { type: 'none' };
                 }
             } else {
                 requestBody = {
@@ -964,10 +1034,24 @@ ${modeInstructions}`;
 
                 const funcName = tc.function.name;
                 let funcArgs = {};
+                let argParseError = null;
                 try {
-                    funcArgs = JSON.parse(tc.function.arguments);
-                } catch {
-                    funcArgs = {};
+                    const parsed = typeof tc.function.arguments === 'string'
+                        ? JSON.parse(tc.function.arguments)
+                        : (tc.function.arguments || {});
+                    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                        throw new Error('Tool arguments must be a JSON object.');
+                    }
+                    funcArgs = parsed;
+                } catch (parseErr) {
+                    argParseError = String(parseErr?.message || parseErr);
+                }
+
+                if (argParseError) {
+                    const errStr = `Error: Invalid JSON arguments for '${funcName}' (${argParseError}). Please retry with valid JSON.`;
+                    logs.push(`Step ${step + 1} [Invalid Args]: ${funcName}: ${errStr}`);
+                    messages.push({ role: 'tool', tool_call_id: tc.id, content: errStr });
+                    continue;
                 }
 
                 if (
@@ -976,14 +1060,18 @@ ${modeInstructions}`;
                     funcName === 'update_canvas_text_card'
                 ) {
                     let toolResult;
-                    if (!canvasTools) {
-                        toolResult = { ok: false, error: 'Canvas tools are unavailable in this context.' };
-                    } else if (funcName === 'create_canvas_text_card') {
-                        toolResult = await canvasTools.createTextCard(funcArgs);
-                    } else if (funcName === 'create_canvas_vega_card') {
-                        toolResult = await canvasTools.createVegaCard(funcArgs);
-                    } else {
-                        toolResult = await canvasTools.updateTextCard(funcArgs);
+                    try {
+                        if (!canvasTools) {
+                            toolResult = { ok: false, error: 'Canvas tools are unavailable in this context.' };
+                        } else if (funcName === 'create_canvas_text_card') {
+                            toolResult = await canvasTools.createTextCard(funcArgs);
+                        } else if (funcName === 'create_canvas_vega_card') {
+                            toolResult = await canvasTools.createVegaCard(funcArgs);
+                        } else {
+                            toolResult = await canvasTools.updateTextCard(funcArgs);
+                        }
+                    } catch (canvasErr) {
+                        toolResult = { ok: false, error: String(canvasErr?.message || canvasErr) };
                     }
 
                     if (toolResult?.ok) {
@@ -992,7 +1080,7 @@ ${modeInstructions}`;
                         onProgress?.({ step: step + 1, toolNames: funcName, canvasAction: toolResult });
                     }
                     const outStr = JSON.stringify(toolResult);
-                    logs.push(`Step ${step + 1} [Canvas]: ${funcName} -> ${outStr.slice(0, 240)}`);
+                    logs.push(`Step ${step + 1} [Canvas]: ${funcName} -> ${outStr.slice(0, 1000)}`);
                     messages.push({
                         role: 'tool',
                         tool_call_id: tc.id,

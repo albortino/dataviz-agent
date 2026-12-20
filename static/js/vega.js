@@ -1636,13 +1636,14 @@ export class VegaManager {
         const availableW = Math.max(320, wrapperW - 80);
 
         if (runtimeSpec.width === 'container' || !runtimeSpec.width) {
-            runtimeSpec.width = Math.min(850, availableW);
+            runtimeSpec.width = availableW;
         } else if (typeof runtimeSpec.width === 'number') {
             runtimeSpec.width = Math.max(100, runtimeSpec.width);
         }
 
+        const wrapperH = this.canvasWrapper?.clientHeight || this.renderOutput?.parentElement?.clientHeight || 0;
         if (runtimeSpec.height === 'container' || !runtimeSpec.height) {
-            runtimeSpec.height = 360;
+            runtimeSpec.height = wrapperH > 200 ? Math.max(300, wrapperH - 100) : 420;
         } else if (typeof runtimeSpec.height === 'number') {
             runtimeSpec.height = Math.max(100, runtimeSpec.height);
         }
@@ -1671,6 +1672,10 @@ export class VegaManager {
         const seq = ++this._renderSeq;
         try {
             this.clearError();
+            if (this.vegaView && typeof this.vegaView.finalize === 'function') {
+                this.vegaView.finalize();
+                this.vegaView = null;
+            }
             const res = await window.vegaEmbed(this.renderOutput, runtimeSpec, {
                 actions: false,
                 renderer: 'svg',
@@ -1868,15 +1873,27 @@ export class VegaManager {
         };
     }
 
+    reset() {
+        this.sourceChartId = null;
+        if (this.vegaView && typeof this.vegaView.finalize === 'function') {
+            this.vegaView.finalize();
+            this.vegaView = null;
+        }
+        if (this.textEditor) this.textEditor.value = '';
+        if (this.renderOutput) this.renderOutput.innerHTML = '';
+        this.clearError();
+    }
+
     importState(state) {
         if (!state) return;
+        this.sourceChartId = null;
         this.updateColumnOptions();
-        if (state.preset && this.presetSelect) this.presetSelect.value = state.preset;
+        if (state.preset !== undefined && this.presetSelect) this.presetSelect.value = state.preset;
         if (state.title !== undefined && this.chartTitleInput) this.chartTitleInput.value = state.title;
-        if (state.xCol && this.xCol) this.xCol.value = state.xCol;
-        if (state.yCol && this.yCol) this.yCol.value = state.yCol;
+        if (state.xCol !== undefined && this.xCol) this.xCol.value = state.xCol;
+        if (state.yCol !== undefined && this.yCol) this.yCol.value = state.yCol;
         if (state.colorCol !== undefined && this.colorCol) this.colorCol.value = state.colorCol;
-        if (state.aggFunc && this.aggFunc) this.aggFunc.value = state.aggFunc;
+        if (state.aggFunc !== undefined && this.aggFunc) this.aggFunc.value = state.aggFunc;
         if (typeof state.zoomLevel === 'number') this.setZoom(state.zoomLevel);
 
         if (state.leftCollapsed !== undefined) this.toggleLeftSidebar(state.leftCollapsed);
@@ -1886,37 +1903,43 @@ export class VegaManager {
         if (state.isAutofit !== undefined && this.autofitCheckbox) {
             this.autofitCheckbox.checked = state.isAutofit;
         }
-        if (state.customWidth && this.customWidthInput) this.customWidthInput.value = state.customWidth;
-        if (state.customHeight && this.customHeightInput) this.customHeightInput.value = state.customHeight;
+        if (state.customWidth !== undefined && this.customWidthInput) this.customWidthInput.value = state.customWidth;
+        if (state.customHeight !== undefined && this.customHeightInput) this.customHeightInput.value = state.customHeight;
         if (state.isFilled !== undefined && this.markFilledCheckbox) this.markFilledCheckbox.checked = state.isFilled;
-        if (state.opacity && this.markOpacityInput) {
+        if (state.opacity !== undefined && this.markOpacityInput) {
             this.markOpacityInput.value = state.opacity;
             if (this.markOpacityVal) this.markOpacityVal.textContent = state.opacity;
         }
-        if (state.shape && this.markShapeSelect) this.markShapeSelect.value = state.shape;
-        if (state.theme && this.themeSelect) this.themeSelect.value = state.theme;
-        if (state.topN && this.topNSelect) this.topNSelect.value = state.topN;
+        if (state.shape !== undefined && this.markShapeSelect) this.markShapeSelect.value = state.shape;
+        if (state.theme !== undefined && this.themeSelect) this.themeSelect.value = state.theme;
+        if (state.topN !== undefined && this.topNSelect) this.topNSelect.value = state.topN;
         if (state.showLabels !== undefined && this.labelsToggle) this.labelsToggle.checked = state.showLabels;
         if (state.showTooltips !== undefined && this.tooltipToggle) this.tooltipToggle.checked = state.showTooltips;
-        if (state.xScale && this.xScaleSelect) this.xScaleSelect.value = state.xScale;
-        if (state.yScale && this.yScaleSelect) this.yScaleSelect.value = state.yScale;
+        if (state.xScale !== undefined && this.xScaleSelect) this.xScaleSelect.value = state.xScale;
+        if (state.yScale !== undefined && this.yScaleSelect) this.yScaleSelect.value = state.yScale;
         if (state.startZero !== undefined && this.zeroToggle) this.zeroToggle.checked = state.startZero;
-        if (state.sortOrder && this.sortOrderSelect) this.sortOrderSelect.value = state.sortOrder;
+        if (state.sortOrder !== undefined && this.sortOrderSelect) this.sortOrderSelect.value = state.sortOrder;
         if (state.xTitle !== undefined && this.xTitleInput) this.xTitleInput.value = state.xTitle;
         if (state.yTitle !== undefined && this.yTitleInput) this.yTitleInput.value = state.yTitle;
         if (state.domainMin !== undefined && this.domainMinInput) this.domainMinInput.value = state.domainMin;
         if (state.domainMax !== undefined && this.domainMaxInput) this.domainMaxInput.value = state.domainMax;
-        if (state.facetCol && this.facetColSelect) this.facetColSelect.value = state.facetCol;
-        if (state.scaleMode && this.scaleModeSelect) this.scaleModeSelect.value = state.scaleMode;
-        if (state.nullHandling && this.nullHandlingSelect) this.nullHandlingSelect.value = state.nullHandling;
-        if (state.dateUnit && this.dateUnitSelect) this.dateUnitSelect.value = state.dateUnit;
-        if (state.maxBins && this.maxBinsSelect) this.maxBinsSelect.value = state.maxBins;
-        if (state.numberFormat && this.numberFormatSelect) this.numberFormatSelect.value = state.numberFormat;
-        if (state.refLine && this.refLineSelect) this.refLineSelect.value = state.refLine;
+        if (state.facetCol !== undefined && this.facetColSelect) this.facetColSelect.value = state.facetCol;
+        if (state.scaleMode !== undefined && this.scaleModeSelect) this.scaleModeSelect.value = state.scaleMode;
+        if (state.nullHandling !== undefined && this.nullHandlingSelect) this.nullHandlingSelect.value = state.nullHandling;
+        if (state.dateUnit !== undefined && this.dateUnitSelect) this.dateUnitSelect.value = state.dateUnit;
+        if (state.maxBins !== undefined && this.maxBinsSelect) this.maxBinsSelect.value = state.maxBins;
+        if (state.numberFormat !== undefined && this.numberFormatSelect) this.numberFormatSelect.value = state.numberFormat;
+        if (state.refLine !== undefined && this.refLineSelect) this.refLineSelect.value = state.refLine;
         if (state.refValue !== undefined && this.refValueInput) this.refValueInput.value = state.refValue;
 
         this.updateControlVisibility();
         if (state.highlightCat !== undefined && this.highlightCatSelect) {
+            if (state.highlightCat && !Array.from(this.highlightCatSelect.options).some(o => o.value === state.highlightCat)) {
+                const opt = document.createElement('option');
+                opt.value = state.highlightCat;
+                opt.textContent = state.highlightCat;
+                this.highlightCatSelect.appendChild(opt);
+            }
             this.highlightCatSelect.value = state.highlightCat;
         }
         if (state.spec) {

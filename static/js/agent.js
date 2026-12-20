@@ -118,22 +118,26 @@ const CHART_TYPES = {
                 spec.data = { values };
             }
 
-            // Scale chart width to 100% of the bubble container so it never squashes
-            const containerW = targetEl.clientWidth || targetEl.parentElement?.clientWidth || 360;
-            const availableW = Math.max(260, Math.floor(containerW - 20));
-            spec.width = availableW;
-            if (Array.isArray(spec.layer)) {
-                spec.layer.forEach(l => { if (l.width) delete l.width; });
+            const isCompound = Boolean(spec.hconcat || spec.vconcat || spec.concat || spec.facet || spec.repeat);
+            if (!isCompound) {
+                // Scale chart width to 100% of the bubble container so it never squashes
+                const containerW = targetEl.clientWidth || targetEl.parentElement?.clientWidth || 360;
+                const availableW = Math.max(260, Math.floor(containerW - 20));
+                spec.width = availableW;
+                if (Array.isArray(spec.layer)) {
+                    spec.layer.forEach(l => { if (l.width) delete l.width; });
+                }
+                if (!spec.height || (typeof spec.height === 'number' && spec.height < 180)) {
+                    spec.height = 240;
+                }
+                spec.autosize = { type: 'fit-x', contains: 'padding' };
             }
-            if (!spec.height || (typeof spec.height === 'number' && spec.height < 180)) {
-                spec.height = 240;
-            }
-            spec.autosize = { type: 'fit-x', contains: 'padding' };
 
+            const rowCount = Array.isArray(spec.data?.values) ? spec.data.values.length : 0;
             targetEl.innerHTML = '';
             await window.vegaEmbed(targetEl, spec, {
                 actions: false,
-                renderer: 'svg',
+                renderer: rowCount > 2000 ? 'canvas' : 'svg',
                 mode: 'vega-lite'
             });
         },
@@ -544,7 +548,7 @@ export class AgentManager {
             return;
         }
         if (!this.hasAvailableLlm()) {
-            this.onStartAutoExplore?.('');
+            this.openSettingsModal();
             return;
         }
         this.guidedExploreActive = true;
@@ -606,7 +610,7 @@ export class AgentManager {
         this.updateOnlineChip();
         const statusMsg = document.getElementById('agent-status-msg');
         if (!statusMsg) return;
-        this.setChatBusy(false);
+        if (!this.isChatBusy) this.setChatBusy(false);
 
         if (!this.agentAvailable) {
             const err = escapeHtml(this.errorMessage || 'No valid API key configured or provider unreachable.');
@@ -754,39 +758,43 @@ export class AgentManager {
         const totalRows = metadata && metadata.totalRows ? metadata.totalRows : 0;
         const warningHtml = isSampled ? `
           <div class="chat-sampling-warning"><i class="fa-solid fa-triangle-exclamation"></i> <strong>Sampled Data:</strong> Displaying 5,000 of ${totalRows.toLocaleString()} rows. Summary totals should be queried via aggregate SQL.</div>` : '';
+        const safeId = escapeHtml(id);
+        const safeImgUrl = (typeof imgDataUrl === 'string' && /^(?:data:image\/|https?:\/\/|\/)/.test(imgDataUrl.trim()))
+            ? escapeHtml(imgDataUrl.trim())
+            : '';
         return `
-        <div class="chat-plot-card" id="${id}">
+        <div class="chat-plot-card" id="${safeId}">
           <div class="chat-plot-header">
             <span><i class="fa-solid fa-chart-line text-primary-icon"></i>Matplotlib Chart ${index > 1 ? '#' + index : ''}</span>
             <div class="chat-mermaid-actions">
-              <button class="button icon-button chat-pin-chart-btn" id="pin-${id}" title="Pin plot to Canvas">
+              <button class="button icon-button chat-pin-chart-btn" id="pin-${safeId}" title="Pin plot to Canvas">
                 <i class="fa-solid fa-thumbtack"></i> Pin
               </button>
               ${hasCode ? `
-              <button class="button icon-button chat-edit-code-btn" id="toggle-code-${id}" data-card-id="${id}" title="View & Edit Python Code">
+              <button class="button icon-button chat-edit-code-btn" id="toggle-code-${safeId}" data-card-id="${safeId}" title="View & Edit Python Code">
                 <i class="fa-solid fa-code"></i> Edit Code
               </button>` : ''}
-              <a href="${imgDataUrl}" download="plot-${Date.now()}.png" class="button icon-button chat-save-btn" title="Download PNG">
+              <a href="${safeImgUrl}" download="plot-${Date.now()}.png" class="button icon-button chat-save-btn" title="Download PNG">
                 <i class="fa-solid fa-download"></i> Save
               </a>
             </div>
           </div>
           ${warningHtml}
           <div class="chat-plot-body">
-            <img src="${imgDataUrl}" id="img-${id}" class="chat-plot-img" alt="Matplotlib generated chart" onclick="window.open(this.src, '_blank')" title="Click to view full image in new tab">
+            <img src="${safeImgUrl}" id="img-${safeId}" class="chat-plot-img" alt="Matplotlib generated chart" title="Click to view full image in new tab">
           </div>
           ${hasCode ? `
-          <div class="chat-plot-code-tray" id="tray-${id}" style="display: none;">
+          <div class="chat-plot-code-tray" id="tray-${safeId}" style="display: none;">
             <div class="chat-plot-code-tray-header">
               <span class="chat-plot-code-badge"><i class="fa-brands fa-python"></i> Python Sandbox</span>
-              <button class="button icon-button" id="copy-code-${id}" title="Copy Code"><i class="fa-regular fa-copy"></i> Copy</button>
+              <button class="button icon-button" id="copy-code-${safeId}" title="Copy Code"><i class="fa-regular fa-copy"></i> Copy</button>
             </div>
-            <textarea class="chat-plot-code-editor" id="editor-${id}" spellcheck="false">${escapeHtml(code)}</textarea>
-            <div class="chat-plot-code-feedback" id="feedback-${id}" style="display: none;"></div>
+            <textarea class="chat-plot-code-editor" id="editor-${safeId}" spellcheck="false">${escapeHtml(code)}</textarea>
+            <div class="chat-plot-code-feedback" id="feedback-${safeId}" style="display: none;"></div>
             <div class="chat-plot-code-toolbar">
               <span class="chat-plot-code-hint"><kbd>⌘</kbd>+<kbd>Enter</kbd> to run</span>
               <div class="chat-plot-code-actions">
-                <button class="button button-primary chat-plot-run-btn" id="run-${id}">
+                <button class="button button-primary chat-plot-run-btn" id="run-${safeId}">
                   <i class="fa-solid fa-play"></i> Run Code
                 </button>
               </div>
@@ -800,7 +808,8 @@ export class AgentManager {
         const blocks = [];
         for (const log of logs) {
             if (typeof log === 'string' && (log.includes("execute_python_code") || log.includes("generate_python_chart"))) {
-                const match = log.match(/(?:execute_python_code|generate_python_chart)\(([\s\S]*?)\)/);
+                // Match greedily to the final ')' so Python code containing parentheses isn't truncated.
+                const match = log.match(/(?:execute_python_code|generate_python_chart)\((\{[\s\S]*\})\)\s*$/);
                 if (match) {
                     try {
                         const parsed = JSON.parse(match[1]);
@@ -826,6 +835,12 @@ export class AgentManager {
         const feedbackEl = document.getElementById(`feedback-${cardId}`);
         const imgEl = document.getElementById(`img-${cardId}`);
         const pinBtn = document.getElementById(`pin-${cardId}`);
+
+        if (imgEl) {
+            imgEl.addEventListener('click', () => {
+                if (imgEl.src) window.open(imgEl.src, '_blank', 'noopener');
+            });
+        }
 
         if (pinBtn) {
             pinBtn.onclick = () => {
@@ -1532,19 +1547,25 @@ plt.show()`;
         let clientAnswer = null;
         let clientLog = null;
 
-        if (!this.guidedExploreActive && /^select\s+/i.test(lowerText) && window.duckdbEngine && window.duckdbEngine.isReady()) {
+        const looksLikeSql = /^(?:select\b[\s\S]+\bfrom\b|with\b[\s\S]+\bselect\b)/i.test(lowerText);
+        if (!this.guidedExploreActive && looksLikeSql && window.duckdbEngine && window.duckdbEngine.isReady()) {
             try {
-                const rows = await window.duckdbEngine.queryRows(text.trim(), 25);
+                const maxChatRows = 200;
+                const rows = await window.duckdbEngine.queryRows(text.trim(), maxChatRows + 1);
                 if (rows && rows.length > 0) {
-                    clientAnswer = `### SQL Query Result (${rows.length} rows)\n\`\`\`json\n${JSON.stringify(rows, null, 2)}\n\`\`\``;
+                    const clipped = rows.length > maxChatRows;
+                    const shown = clipped ? rows.slice(0, maxChatRows) : rows;
+                    const label = clipped ? `showing first ${maxChatRows}+ rows` : `${shown.length} rows`;
+                    clientAnswer = `### SQL Query Result (${label})\n\`\`\`json\n${JSON.stringify(shown, null, 2)}\n\`\`\``;
                     clientLog = `DuckDB-Wasm Engine: ${text.trim()}`;
                 } else {
                     clientAnswer = `### SQL Query Executed (DuckDB-Wasm)\n0 rows returned.`;
                     clientLog = `DuckDB-Wasm Engine: ${text.trim()}`;
                 }
             } catch (sqlErr) {
-                clientAnswer = `**SQL Execution Error:** ${sqlErr.message}`;
-                clientLog = `DuckDB-Wasm Error: ${sqlErr.message}`;
+                // Fall through to the LLM if this looked like a natural-language question starting with "Select".
+                clientAnswer = null;
+                clientLog = `DuckDB-Wasm direct SQL skipped: ${sqlErr.message}`;
             }
         } else if (/^(columns|list columns|what are the columns|show columns)\??$/i.test(lowerText)) {
             const cols = data && data.length > 0 ? Object.keys(data[0]).filter(c => !isInternalColumn(c)) : [];
@@ -1660,6 +1681,7 @@ plt.show()`;
                         duckdbEngine: window.duckdbEngine,
                         canvasTools,
                         canvasMemory,
+                        maxSteps: 15,
                         onProgress: ({ step, toolNames, phase }) => {
                             if (phase === 'thinking') {
                                 statusIdx = (step - 1) % THINKING_STATUS_MESSAGES.length;
@@ -1676,7 +1698,8 @@ plt.show()`;
                     collectedProposals = collectedProposals.concat(result.proposals);
                 }
             } else {
-                while (true) {
+                const maxServerSteps = 20;
+                for (let serverTurn = 0; serverTurn < maxServerSteps; serverTurn++) {
                     const response = await fetch('/chat', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
@@ -1781,6 +1804,11 @@ plt.show()`;
                                                 isSampled = totalRows > 5000;
                                                 renderRows = isSampled ? rows.slice(0, 5000) : rows;
                                             }
+                                        } else {
+                                            const allRows = this.getData?.() || [];
+                                            totalRows = allRows.length;
+                                            isSampled = totalRows > 5000;
+                                            renderRows = isSampled ? allRows.slice(0, 5000) : allRows;
                                         }
 
                                         const resp = await fetch('/execute_code', {
@@ -1810,11 +1838,15 @@ plt.show()`;
                                                     }
                                                 });
                                             }
-                                            let out = codeResult.output || (imgs.length > 0 ? "Executed successfully." : "Code executed with no output.");
-                                            if (isSampled) {
-                                                out = `[Note: Projected from ${totalRows.toLocaleString()} rows sampled to 5,000 for Python memory limit]\n${out}`;
+                                            if (codeResult.error) {
+                                                outputStr = `Execution error: ${codeResult.error}`;
+                                            } else {
+                                                let out = codeResult.output || (imgs.length > 0 ? "Executed successfully." : "Code executed with no output.");
+                                                if (isSampled) {
+                                                    out = `[Note: Projected from ${totalRows.toLocaleString()} rows sampled to 5,000 for Python memory limit]\n${out}`;
+                                                }
+                                                outputStr = out;
                                             }
-                                            outputStr = out;
                                         }
                                     } else {
                                         outputStr = await executeBrowserTool(callName, callArgs, window.duckdbEngine);
@@ -2039,6 +2071,18 @@ plt.show()`;
                             applyBtn.className = 'button applied';
                             applyBtn.disabled = true;
                             applyBtn.innerHTML = '<i class="fa-solid fa-check"></i> Applied to dataset';
+                            // Persist applied state so switching/reloading chats keeps the button disabled.
+                            const hist = this.getChatHistory();
+                            const msgTs = Number(applyBtn.closest('.message.agent')?.dataset?.timestamp || 0);
+                            const msgObj = hist.find(m => m.timestamp === msgTs);
+                            if (msgObj && Array.isArray(msgObj.proposals)) {
+                                for (const p of msgObj.proposals) {
+                                    if ((p.resolvedName || p.column_name || p.name) === colName) {
+                                        p.applied = true;
+                                    }
+                                }
+                                this.saveChatHistory(hist);
+                            }
                         } catch (applyErr) {
                             console.error('Error applying column proposal:', applyErr);
                             applyBtn.disabled = false;

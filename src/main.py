@@ -1,11 +1,13 @@
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List, Any
+from urllib.parse import urlparse
 import pandas as pd
 import os
 import json
+import threading
 import time
 import requests
 import re
@@ -26,7 +28,8 @@ except ImportError:
     except ImportError:
         execute_python_code = None
 
-app = FastAPI()
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 ALLOWED_ORIGINS_ENV = os.getenv(
     "ALLOWED_ORIGINS",
@@ -34,18 +37,114 @@ ALLOWED_ORIGINS_ENV = os.getenv(
 )
 ALLOWED_ORIGINS = [o.strip() for o in ALLOWED_ORIGINS_ENV.split(",") if o.strip()]
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["*"],
-)
-
 DEFAULT_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
 DEFAULT_MODEL_NAME = os.getenv("LLM_MODEL", "")
 DEFAULT_API_KEY = os.getenv("LLM_API_KEY") or ""
 DEFAULT_API_VERSION = os.getenv("AZURE_OPENAI_API_VERSION", os.getenv("LLM_API_VERSION", "2024-10-21"))
+SANDBOX_MAX_TIMEOUT_SEC = float(os.getenv("SANDBOX_MAX_TIMEOUT_SEC", "60.0"))
+_LOCAL_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1", "host.docker.internal"})
+
+
+def _normalize_base_url(url: Optional[str]) -> str:
+    clean = (url or "").strip().rstrip("/")
+    if clean and not clean.startswith("http://") and not clean.startswith("https://"):
+        clean = f"https://{clean}"
+    return clean
+
+
+def _url_hostname(url: Optional[str]) -> str:
+    clean = _normalize_base_url(url)
+    if not clean:
+        return ""
+    try:
+        return (urlparse(clean).hostname or "").lower()
+    except Exception:
+        return ""
+
+
+def _is_local_url(url: Optional[str]) -> bool:
+    return _url_hostname(url) in _LOCAL_HOSTNAMES
+
+
+def _get_runtime_defaults() -> dict:
+    # Prefer module globals so tests monkeypatching DEFAULT_* continue to work.
+    base_url = DEFAULT_BASE_URL or os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
+    model_name = DEFAULT_MODEL_NAME or os.getenv("LLM_MODEL", "")
+    api_key = DEFAULT_API_KEY or os.getenv("LLM_API_KEY") or ""
+    api_version = DEFAULT_API_VERSION or os.getenv("AZURE_OPENAI_API_VERSION", os.getenv("LLM_API_VERSION", "2024-10-21"))
+    return {
+        "api_key": api_key,
+        "base_url": base_url,
+        "model": model_name,
+        "api_version": api_version,
+    }
+
+
+def _resolve_credentials(
+    api_key: Optional[str],
+    base_url: Optional[str],
+    model: Optional[str],
+    api_version: Optional[str],
+    missing_key_status: int = 401,
+) -> tuple[str, str, str, str, bool]:
+    """Resolve LLM credentials while blocking DEFAULT_API_KEY exfiltration via custom base_url."""
+    defaults = _get_runtime_defaults()
+    user_key = (api_key or "").strip()
+    user_base_url = (base_url or "").strip()
+    default_base_norm = _normalize_base_url(defaults["base_url"])
+    if not user_key and user_base_url and _normalize_base_url(user_base_url) != default_base_norm:
+        raise HTTPException(
+            status_code=400,
+            detail="Custom base_url requires your own api_key. Server key fallback is disabled for custom endpoints.",
+        )
+
+    resolved_key = user_key or defaults["api_key"]
+    resolved_base = user_base_url or defaults["base_url"]
+    resolved_model = (model or "").strip() or defaults["model"]
+    resolved_version = (api_version or "").strip() or defaults["api_version"]
+    uses_server_key = bool(not user_key and defaults["api_key"])
+
+    if missing_key_status and not resolved_key and not _is_local_url(resolved_base):
+        raise HTTPException(
+            status_code=missing_key_status,
+            detail="No API Key provided. Please configure your API key in Settings or server environment variables.",
+        )
+    return resolved_key, resolved_base, resolved_model, resolved_version, uses_server_key
+
+
+def _extract_provider_error(resp: requests.Response, fallback: str) -> str:
+    try:
+        err_json = resp.json()
+        if isinstance(err_json, dict):
+            err_obj = err_json.get("error")
+            if isinstance(err_obj, dict) and err_obj.get("message"):
+                return str(err_obj["message"])[:800]
+            if isinstance(err_obj, str) and err_obj.strip():
+                return err_obj.strip()[:800]
+            if err_json.get("detail"):
+                return str(err_json["detail"])[:800]
+            if err_json.get("message"):
+                return str(err_json["message"])[:800]
+    except Exception:
+        pass
+    text = (getattr(resp, "text", "") or "").strip()
+    return text[:800] if text else fallback
+
+
+def _extract_usage(data: Any, provider: str) -> Optional[dict]:
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("usage")
+    if not isinstance(raw, dict):
+        return None
+    if provider == "anthropic":
+        prompt_t = int(raw.get("input_tokens") or 0)
+        comp_t = int(raw.get("output_tokens") or 0)
+        return {"prompt_tokens": prompt_t, "completion_tokens": comp_t, "total_tokens": prompt_t + comp_t}
+    prompt_t = int(raw.get("prompt_tokens") or 0)
+    comp_t = int(raw.get("completion_tokens") or 0)
+    total_t = int(raw.get("total_tokens") or (prompt_t + comp_t))
+    return {"prompt_tokens": prompt_t, "completion_tokens": comp_t, "total_tokens": total_t}
 
 class ChatRequest(BaseModel):
     message: Optional[str] = None
@@ -59,6 +158,7 @@ class ChatRequest(BaseModel):
     dataset_profile: Optional[str] = None
     messages: Optional[List[dict]] = None
     tool_results: Optional[List[dict]] = None
+    max_steps: int = Field(default=15, ge=1, le=30)
 
 class ValidateKeyRequest(BaseModel):
     api_key: Optional[str] = None
@@ -73,10 +173,13 @@ class CompleteRequest(BaseModel):
     base_url: Optional[str] = None
     model: Optional[str] = None
     api_version: Optional[str] = None
+    max_sample_rows: Optional[int] = 100
+    max_tokens: Optional[int] = 4096
 
 class ExecuteCodeRequest(BaseModel):
     code: str
     data: Optional[List[Any]] = None
+    timeout_sec: Optional[float] = None
 
 class LlmStepRequest(BaseModel):
     messages: List[dict]
@@ -100,14 +203,13 @@ def _build_provider_request(
     system_prompt: Optional[str] = None,
 ):
     """Normalizes URL, headers, and payload across Azure OpenAI, Anthropic, and OpenAI-compatible providers."""
-    clean_url = (base_url or "").rstrip("/")
-    if clean_url and not clean_url.startswith("http://") and not clean_url.startswith("https://"):
-        clean_url = f"https://{clean_url}"
+    clean_url = _normalize_base_url(base_url)
+    host = _url_hostname(clean_url)
 
-    is_azure = "openai.azure.com" in clean_url or "azure.com" in clean_url
+    is_azure = host == "openai.azure.com" or host.endswith(".openai.azure.com") or host.endswith(".azure.com")
     if is_azure:
         clean_endpoint = re.sub(r"/openai(/.*)?$", "", clean_url)
-        ver = api_version or DEFAULT_API_VERSION or "2024-10-21"
+        ver = api_version or _get_runtime_defaults()["api_version"] or "2024-10-21"
         target_url = f"{clean_endpoint}/openai/deployments/{model_name}/chat/completions?api-version={ver}"
         headers = {"api-key": api_key, "Content-Type": "application/json"}
         payload = {"messages": messages}
@@ -117,7 +219,7 @@ def _build_provider_request(
             payload["temperature"] = temperature
         return "azure", target_url, headers, payload
 
-    if "anthropic.com" in clean_url:
+    if host == "anthropic.com" or host.endswith(".anthropic.com"):
         target_url = (
             clean_url
             if clean_url.endswith("/messages")
@@ -155,10 +257,8 @@ def _build_provider_request(
 
 def check_credentials_validity(api_key: str, base_url: str, model_name: str, api_version: str = None) -> dict:
     api_key = (api_key or "").strip()
-    base_url = (base_url or "").rstrip("/")
-    if base_url and not base_url.startswith("http://") and not base_url.startswith("https://"):
-        base_url = f"https://{base_url}"
-    is_local = "localhost" in base_url or "127.0.0.1" in base_url
+    base_url = _normalize_base_url(base_url)
+    is_local = _is_local_url(base_url)
     if not api_key and not is_local:
         return {
             "valid": False,
@@ -175,10 +275,17 @@ def check_credentials_validity(api_key: str, base_url: str, model_name: str, api
             messages=[{"role": "user", "content": "ping"}],
             max_tokens=1,
         )
-        resp = requests.post(test_url, headers=headers, json=payload, timeout=6.0)
+        resp = requests.post(test_url, headers=headers, json=payload, timeout=6.0, allow_redirects=False)
 
-        if 200 <= resp.status_code < 300 or resp.status_code == 400:
+        if 200 <= resp.status_code < 300:
             return {"valid": True, "model": model_name, "provider_url": base_url}
+        elif resp.status_code == 400:
+            err_text = _extract_provider_error(resp, "Bad request (400).")
+            err_lower = err_text.lower()
+            # Some reasoning models reject max_tokens=1 even when credentials and deployment are valid.
+            if "max_tokens" in err_lower or "max_completion_tokens" in err_lower:
+                return {"valid": True, "model": model_name, "provider_url": base_url}
+            return {"valid": False, "error": f"API Provider Error (400): {err_text}", "model": model_name}
         elif resp.status_code == 401:
             return {
                 "valid": False,
@@ -198,7 +305,7 @@ def check_credentials_validity(api_key: str, base_url: str, model_name: str, api
                 "model": model_name
             }
         else:
-            err_text = resp.text[:120] if resp.text else f"Status code {resp.status_code}"
+            err_text = _extract_provider_error(resp, f"Status code {resp.status_code}")
             return {
                 "valid": False,
                 "error": f"API Provider Error ({resp.status_code}): {err_text}",
@@ -220,35 +327,26 @@ def check_credentials_validity(api_key: str, base_url: str, model_name: str, api
         return {"valid": False, "error": f"Validation failed: {str(e)}", "model": model_name}
 
 
-@app.get("/health")
 def health():
+    defaults = _get_runtime_defaults()
     has_server_config = bool(os.getenv("LLM_API_KEY") and (os.getenv("LLM_BASE_URL") or os.getenv("LLM_MODEL")))
-    is_local = "localhost" in DEFAULT_BASE_URL or "127.0.0.1" in DEFAULT_BASE_URL
+    is_local = _is_local_url(defaults["base_url"])
     return {
         "status": "healthy",
-        "provider_url": DEFAULT_BASE_URL,
-        "default_model": DEFAULT_MODEL_NAME,
-        "has_server_key": bool(DEFAULT_API_KEY),
+        "provider_url": defaults["base_url"],
+        "default_model": defaults["model"],
+        "has_server_key": bool(defaults["api_key"]),
         "has_server_config": has_server_config,
-        "server_settings_valid": bool(DEFAULT_API_KEY or is_local)
+        "server_settings_valid": bool(defaults["api_key"] or is_local)
     }
 
-@app.post("/validate_key")
 def validate_key(request: ValidateKeyRequest):
-    """Validates the LLM API key with zero token usage via provider model endpoint."""
-    user_key = (request.api_key or "").strip()
-    user_base_url = (request.base_url or "").strip()
-    user_model = (request.model or "").strip()
-    user_api_version = (request.api_version or "").strip()
-
-    # Fallback to server defaults if client key is empty and server key exists
-    api_key = user_key or DEFAULT_API_KEY
-    base_url = user_base_url or DEFAULT_BASE_URL
-    model_name = user_model or DEFAULT_MODEL_NAME
-    api_version = user_api_version or DEFAULT_API_VERSION
-
+    """Validates LLM credentials with a 1-token completion probe (blocked for custom base_url without api_key)."""
+    api_key, base_url, model_name, api_version, uses_server_key = _resolve_credentials(
+        request.api_key, request.base_url, request.model, request.api_version, missing_key_status=0
+    )
     res = check_credentials_validity(api_key, base_url, model_name, api_version)
-    res["uses_server_key"] = bool(not user_key and DEFAULT_API_KEY)
+    res["uses_server_key"] = uses_server_key
     return res
 
 PROVIDER_PRESETS = [
@@ -346,28 +444,31 @@ PROVIDER_PRESETS = [
 ]
 
 _MODEL_CATALOG_CACHE = {"data": None, "fetched_at": 0.0}
+_MODEL_CATALOG_LOCK = threading.Lock()
 _MODEL_CATALOG_TTL_SECONDS = 6 * 3600
 
 
 def _get_public_model_catalog() -> dict:
     """Fetches and caches the public models.dev catalog with graceful offline fallback."""
     now = time.time()
-    if _MODEL_CATALOG_CACHE["data"] is not None and (now - _MODEL_CATALOG_CACHE["fetched_at"]) < _MODEL_CATALOG_TTL_SECONDS:
-        return _MODEL_CATALOG_CACHE["data"]
+    with _MODEL_CATALOG_LOCK:
+        if _MODEL_CATALOG_CACHE["data"] is not None and (now - _MODEL_CATALOG_CACHE["fetched_at"]) < _MODEL_CATALOG_TTL_SECONDS:
+            return _MODEL_CATALOG_CACHE["data"]
     try:
         resp = requests.get("https://models.dev/api.json", timeout=5)
         if resp.ok:
             data = resp.json()
             if isinstance(data, dict):
-                _MODEL_CATALOG_CACHE["data"] = data
-                _MODEL_CATALOG_CACHE["fetched_at"] = now
+                with _MODEL_CATALOG_LOCK:
+                    _MODEL_CATALOG_CACHE["data"] = data
+                    _MODEL_CATALOG_CACHE["fetched_at"] = now
                 return data
     except Exception:
         pass
-    return _MODEL_CATALOG_CACHE["data"] or {}
+    with _MODEL_CATALOG_LOCK:
+        return _MODEL_CATALOG_CACHE["data"] or {}
 
 
-@app.get("/models/catalog")
 def models_catalog(provider: str = ""):
     """Returns up-to-date model IDs for a provider from the public models.dev catalog."""
     preset = next((p for p in PROVIDER_PRESETS if p["id"] == provider), None)
@@ -396,13 +497,14 @@ def models_catalog(provider: str = ""):
         "models": [{"id": m["id"], "name": m["name"]} for m in items]
     }
 
-@app.get("/models")
 def models():
     """Returns provider info, recommended presets, and server-configured default status."""
+    defaults = _get_runtime_defaults()
     has_server_config = bool(
         os.getenv("LLM_API_KEY") and (os.getenv("LLM_BASE_URL") or os.getenv("LLM_MODEL"))
     )
-    is_local = "localhost" in DEFAULT_BASE_URL or "127.0.0.1" in DEFAULT_BASE_URL
+    is_local = _is_local_url(defaults["base_url"])
+    default_preset = "custom" if has_server_config else ("deepseek" if "deepseek.com" in _url_hostname(defaults["base_url"]) else "openai")
 
     presets = []
     for p in PROVIDER_PRESETS:
@@ -412,30 +514,22 @@ def models():
         presets.append(item)
 
     return {
-        "default_model": DEFAULT_MODEL_NAME,
-        "default_base_url": DEFAULT_BASE_URL,
-        "has_server_key": bool(DEFAULT_API_KEY),
+        "default_model": defaults["model"],
+        "default_base_url": defaults["base_url"],
+        "has_server_key": bool(defaults["api_key"]),
         "has_server_config": has_server_config,
-        "default_preset": "custom" if has_server_config else "deepseek-flash",
-        "server_settings_valid": bool(DEFAULT_API_KEY or is_local),
+        "default_preset": default_preset,
+        "server_settings_valid": bool(defaults["api_key"] or is_local),
         "presets": presets
     }
 
-@app.post("/chat")
 def chat(request: ChatRequest):
     if not request.data and not request.messages:
         raise HTTPException(400, "No data or messages provided")
     
-    api_key = (request.api_key or "").strip() or DEFAULT_API_KEY
-    base_url = (request.base_url or "").strip() or DEFAULT_BASE_URL
-    model_name = (request.model or "").strip() or DEFAULT_MODEL_NAME
-    api_version = (request.api_version or "").strip() or DEFAULT_API_VERSION
-
-    if not api_key and "localhost" not in base_url and "127.0.0.1" not in base_url:
-        raise HTTPException(
-            status_code=400,
-            detail="No API Key provided. Please configure your API key in Settings or server environment variables."
-        )
+    api_key, base_url, model_name, api_version, _ = _resolve_credentials(
+        request.api_key, request.base_url, request.model, request.api_version, missing_key_status=400
+    )
 
     try:
         df = pd.DataFrame(request.data) if request.data else pd.DataFrame()
@@ -448,6 +542,7 @@ def chat(request: ChatRequest):
             active_skills=request.active_skills,
             row_count=request.row_count,
             dataset_profile=request.dataset_profile,
+            max_steps=request.max_steps,
         )
         result = agent.process_query(
             user_query=request.message,
@@ -458,27 +553,23 @@ def chat(request: ChatRequest):
     except Exception as e:
         raise HTTPException(500, f"Agent error: {str(e)}")
 
-@app.post("/complete")
 def complete(request: CompleteRequest):
     """Single-shot tool-free completion endpoint for Vega/Mermaid AI generators."""
     if not request.prompt or not request.prompt.strip():
         raise HTTPException(400, "No prompt provided")
 
-    api_key = (request.api_key or "").strip() or DEFAULT_API_KEY
-    base_url = (request.base_url or "").strip() or DEFAULT_BASE_URL
-    model_name = (request.model or "").strip() or DEFAULT_MODEL_NAME
-    api_version = (request.api_version or "").strip() or DEFAULT_API_VERSION
+    api_key, base_url, model_name, api_version, _ = _resolve_credentials(
+        request.api_key, request.base_url, request.model, request.api_version, missing_key_status=401
+    )
 
-    if not api_key and "localhost" not in base_url and "127.0.0.1" not in base_url:
-        raise HTTPException(
-            status_code=401,
-            detail="No API Key provided. Please configure your API key in Settings or server environment variables."
-        )
-
-    sample_rows = request.data[:20] if isinstance(request.data, list) else []
+    max_sample = max(1, min(500, int(request.max_sample_rows or 100)))
+    max_tokens = max(256, min(16384, int(request.max_tokens or 4096)))
+    total_rows = len(request.data) if isinstance(request.data, list) else 0
+    sample_rows = request.data[:max_sample] if isinstance(request.data, list) else []
     user_prompt = request.prompt
     if sample_rows:
-        user_prompt = f"{request.prompt}\n\nSample rows ({len(sample_rows)}):\n{json.dumps(sample_rows, default=str)}"
+        note = f"showing {len(sample_rows)} of {total_rows} rows" if total_rows > len(sample_rows) else f"{len(sample_rows)} rows"
+        user_prompt = f"{request.prompt}\n\nSample rows ({note}):\n{json.dumps(sample_rows, default=str)}"
 
     system_instruction = "You are a concise data visualization code generator. Follow all formatting instructions strictly."
     provider, target_url, headers, payload = _build_provider_request(
@@ -490,28 +581,24 @@ def complete(request: CompleteRequest):
             {"role": "system", "content": system_instruction},
             {"role": "user", "content": user_prompt},
         ],
-        max_tokens=4096,
+        max_tokens=max_tokens,
         temperature=0.1,
         system_prompt=system_instruction,
     )
 
     try:
-        resp = requests.post(target_url, headers=headers, json=payload, timeout=45.0)
+        resp = requests.post(target_url, headers=headers, json=payload, timeout=45.0, allow_redirects=False)
     except requests.exceptions.Timeout:
         raise HTTPException(504, "LLM request timed out after 45s.")
     except requests.exceptions.RequestException as e:
         raise HTTPException(502, f"Upstream provider request failed: {str(e)}")
 
     if resp.status_code in (401, 403):
-        try:
-            err_json = resp.json()
-            err_detail = err_json.get("error", {}).get("message") or err_json.get("detail") or resp.reason
-        except Exception:
-            err_detail = resp.text[:200] or f"Authentication failed ({resp.status_code})"
+        err_detail = _extract_provider_error(resp, f"Authentication failed ({resp.status_code})")
         raise HTTPException(status_code=resp.status_code, detail=err_detail)
 
     if not (200 <= resp.status_code < 300):
-        err_text = resp.text[:200] if resp.text else f"Status code {resp.status_code}"
+        err_text = _extract_provider_error(resp, f"Status code {resp.status_code}")
         raise HTTPException(502, f"Provider error ({resp.status_code}): {err_text}")
 
     try:
@@ -534,14 +621,32 @@ def complete(request: CompleteRequest):
     if not answer or not str(answer).strip():
         raise HTTPException(502, "Provider returned an empty completion.")
 
-    return {"answer": str(answer)}
+    out = {"answer": str(answer)}
+    usage = _extract_usage(data, provider)
+    if usage is not None:
+        out["usage"] = usage
+    return out
 
 
 def _openai_messages_to_anthropic(messages: List[dict]) -> tuple[str, List[dict]]:
     """Convert OpenAI-style chat/tool messages into Anthropic (system, messages)."""
     system_parts = []
     out: List[dict] = []
-    for msg in messages:
+
+    def _push(role: str, blocks: List[dict]):
+        non_empty = [b for b in blocks if b]
+        if not non_empty:
+            return
+        if out and out[-1]["role"] == role:
+            existing = out[-1]["content"]
+            if isinstance(existing, str):
+                out[-1]["content"] = ([{"type": "text", "text": existing}] if existing else []) + non_empty
+            else:
+                existing.extend(non_empty)
+        else:
+            out.append({"role": role, "content": non_empty})
+
+    for msg_idx, msg in enumerate(messages):
         role = msg.get("role")
         if role == "system":
             if msg.get("content"):
@@ -550,7 +655,7 @@ def _openai_messages_to_anthropic(messages: List[dict]) -> tuple[str, List[dict]
             blocks = []
             if msg.get("content"):
                 blocks.append({"type": "text", "text": str(msg["content"])})
-            for tc in msg.get("tool_calls") or []:
+            for tc_idx, tc in enumerate(msg.get("tool_calls") or []):
                 fn = tc.get("function") or {}
                 raw_args = fn.get("arguments", "{}")
                 try:
@@ -559,43 +664,36 @@ def _openai_messages_to_anthropic(messages: List[dict]) -> tuple[str, List[dict]
                     parsed = {}
                 blocks.append({
                     "type": "tool_use",
-                    "id": tc.get("id") or "toolu_1",
+                    "id": tc.get("id") or f"toolu_{msg_idx}_{tc_idx}",
                     "name": fn.get("name") or "",
                     "input": parsed if isinstance(parsed, dict) else {},
                 })
-            if blocks:
-                out.append({"role": "assistant", "content": blocks})
+            _push("assistant", blocks)
         elif role == "tool":
             block = {
                 "type": "tool_result",
                 "tool_use_id": msg.get("tool_call_id") or "",
                 "content": str(msg.get("content") or ""),
             }
-            if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
-                out[-1]["content"].append(block)
-            else:
-                out.append({"role": "user", "content": [block]})
+            _push("user", [block])
         else:
-            out.append({"role": "user", "content": str(msg.get("content") or "")})
+            text = str(msg.get("content") or "")
+            if text:
+                _push("user", [{"type": "text", "text": text}])
+
+    while out and out[0]["role"] == "assistant":
+        out.pop(0)
     return "\n\n".join(system_parts), out
 
 
-@app.post("/llm/step")
 def llm_step(request: LlmStepRequest):
     """Single-turn LLM tool-calling proxy for browser-executed ReAct workflows (e.g. Draft Story)."""
     if not request.messages:
         raise HTTPException(400, "No messages provided")
 
-    api_key = (request.api_key or "").strip() or DEFAULT_API_KEY
-    base_url = (request.base_url or "").strip() or DEFAULT_BASE_URL
-    model_name = (request.model or "").strip() or DEFAULT_MODEL_NAME
-    api_version = (request.api_version or "").strip() or DEFAULT_API_VERSION
-
-    if not api_key and "localhost" not in base_url and "127.0.0.1" not in base_url:
-        raise HTTPException(
-            status_code=401,
-            detail="No API Key provided. Please configure your API key in Settings or server environment variables."
-        )
+    api_key, base_url, model_name, api_version, _ = _resolve_credentials(
+        request.api_key, request.base_url, request.model, request.api_version, missing_key_status=401
+    )
 
     provider, target_url, headers, payload = _build_provider_request(
         api_key=api_key,
@@ -623,6 +721,9 @@ def llm_step(request: LlmStepRequest):
             ]
         if request.tool_choice == "auto":
             payload["tool_choice"] = {"type": "auto"}
+        elif request.tool_choice == "none":
+            if request.tools:
+                payload["tool_choice"] = {"type": "none"}
         elif isinstance(request.tool_choice, dict) and request.tool_choice.get("type") == "function":
             payload["tool_choice"] = {"type": "tool", "name": (request.tool_choice.get("function") or {}).get("name", "")}
     else:
@@ -632,22 +733,18 @@ def llm_step(request: LlmStepRequest):
             payload["tool_choice"] = request.tool_choice
 
     try:
-        resp = requests.post(target_url, headers=headers, json=payload, timeout=90.0)
+        resp = requests.post(target_url, headers=headers, json=payload, timeout=90.0, allow_redirects=False)
     except requests.exceptions.Timeout:
         raise HTTPException(504, "LLM request timed out after 90s.")
     except requests.exceptions.RequestException as e:
         raise HTTPException(502, f"Upstream provider request failed: {str(e)}")
 
     if resp.status_code in (401, 403):
-        try:
-            err_json = resp.json()
-            err_detail = err_json.get("error", {}).get("message") or err_json.get("detail") or resp.reason
-        except Exception:
-            err_detail = resp.text[:200] or f"Authentication failed ({resp.status_code})"
+        err_detail = _extract_provider_error(resp, f"Authentication failed ({resp.status_code})")
         raise HTTPException(status_code=resp.status_code, detail=err_detail)
 
     if not (200 <= resp.status_code < 300):
-        err_text = resp.text[:200] if resp.text else f"Status code {resp.status_code}"
+        err_text = _extract_provider_error(resp, f"Status code {resp.status_code}")
         raise HTTPException(502, f"Provider error ({resp.status_code}): {err_text}")
 
     try:
@@ -655,6 +752,7 @@ def llm_step(request: LlmStepRequest):
     except Exception:
         raise HTTPException(502, "Provider returned invalid JSON.")
 
+    usage = _extract_usage(data, provider)
     if provider == "anthropic":
         blocks = data.get("content") if isinstance(data, dict) else []
         text_parts = []
@@ -676,46 +774,53 @@ def llm_step(request: LlmStepRequest):
         message = {"role": "assistant", "content": "\n".join(text_parts) or None}
         if tool_calls:
             message["tool_calls"] = tool_calls
-        return {"message": message}
+        out = {"message": message}
+        if usage is not None:
+            out["usage"] = usage
+        return out
 
     choices = data.get("choices") if isinstance(data, dict) else None
     message = choices[0].get("message") if (isinstance(choices, list) and choices) else None
     if not message:
         raise HTTPException(502, "Provider returned an empty or invalid response.")
-    return {"message": message}
+    out = {"message": message}
+    if usage is not None:
+        out["usage"] = usage
+    return out
 
-@app.post("/execute_code")
+
 def execute_code_endpoint(request: ExecuteCodeRequest):
     """Direct fast-path endpoint to execute Python code against active data or standalone."""
     if not request.code or not request.code.strip():
         raise HTTPException(400, "No code provided")
     if execute_python_code is None:
         raise HTTPException(500, "Code execution engine is unavailable.")
+    timeout_sec = 15.0
+    if request.timeout_sec is not None:
+        timeout_sec = max(1.0, min(SANDBOX_MAX_TIMEOUT_SEC, float(request.timeout_sec)))
     try:
         df = pd.DataFrame(request.data) if request.data else pd.DataFrame()
-        result = execute_python_code(df, request.code)
+        result = execute_python_code(df, request.code, timeout_sec=timeout_sec)
         return result
     except Exception as e:
         raise HTTPException(500, f"Execution failed: {str(e)}")
 
-@app.get("/agent_skills")
+
 def agent_skills():
     """Manifest of runtime agent skills for the frontend toggle UI."""
     return {"skills": list_skills()}
 
-@app.get("/readme")
+
 def get_readme():
+    readme_path = os.path.join(BASE_DIR, "README.md")
     try:
-        with open("README.md", "r", encoding="utf-8") as f:
+        with open(readme_path, "r", encoding="utf-8") as f:
             content = f.read()
         return {"content": content}
     except Exception as e:
         raise HTTPException(500, f"Error reading README.md: {str(e)}")
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STATIC_DIR = os.path.join(BASE_DIR, "static")
 
-@app.get("/imprint")
 def get_imprint():
     imprint_path = os.path.join(BASE_DIR, "IMPRINT.md")
     if os.path.exists(imprint_path):
@@ -728,7 +833,7 @@ def get_imprint():
             pass
     return {"available": False, "content": ""}
 
-@app.get("/privacy")
+
 def get_privacy():
     privacy_path = os.path.join(BASE_DIR, "PRIVACY.md")
     if os.path.exists(privacy_path):
@@ -741,28 +846,78 @@ def get_privacy():
             pass
     return {"available": False, "content": ""}
 
-# Mount the static site at the root
-app.mount("/static", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 
-@app.get("/")
 def root():
     from fastapi.responses import FileResponse
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
-@app.get("/welcome")
+
 def welcome():
     from fastapi.responses import FileResponse
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
-@app.get("/favicon.ico", include_in_schema=False)
+
 def favicon():
     from fastapi.responses import FileResponse
     return FileResponse(os.path.join(STATIC_DIR, "favicon.ico"))
 
-@app.get("/{filename:path}.map", include_in_schema=False)
+
 def sourcemap_fallback(filename: str):
     from fastapi.responses import Response
     return Response(content="{}", media_type="application/json")
+
+
+def create_api_router(
+    include_public: bool = True,
+    include_protected: bool = True,
+    protected_dependencies: Optional[List[Any]] = None,
+) -> APIRouter:
+    """Build composable APIRouter separating public utility routes from auth-sensitive LLM/sandbox routes."""
+    router = APIRouter()
+    if include_public:
+        router.add_api_route("/health", health, methods=["GET"])
+        router.add_api_route("/models/catalog", models_catalog, methods=["GET"])
+        router.add_api_route("/models", models, methods=["GET"])
+        router.add_api_route("/agent_skills", agent_skills, methods=["GET"])
+        router.add_api_route("/readme", get_readme, methods=["GET"])
+        router.add_api_route("/imprint", get_imprint, methods=["GET"])
+        router.add_api_route("/privacy", get_privacy, methods=["GET"])
+    if include_protected:
+        deps = list(protected_dependencies or [])
+        router.add_api_route("/validate_key", validate_key, methods=["POST"], dependencies=deps)
+        router.add_api_route("/chat", chat, methods=["POST"], dependencies=deps)
+        router.add_api_route("/complete", complete, methods=["POST"], dependencies=deps)
+        router.add_api_route("/llm/step", llm_step, methods=["POST"], dependencies=deps)
+        router.add_api_route("/execute_code", execute_code_endpoint, methods=["POST"], dependencies=deps)
+    return router
+
+
+def mount_ui(target_app: FastAPI, static_dir: str = STATIC_DIR) -> None:
+    """Mount bundled dataviz-agent static assets and HTML entry routes onto a FastAPI app."""
+    target_app.mount("/static", StaticFiles(directory=static_dir, html=True), name="static")
+    target_app.add_api_route("/", root, methods=["GET"])
+    target_app.add_api_route("/welcome", welcome, methods=["GET"])
+    target_app.add_api_route("/favicon.ico", favicon, methods=["GET"], include_in_schema=False)
+    target_app.add_api_route("/{filename:path}.map", sourcemap_fallback, methods=["GET"], include_in_schema=False)
+
+
+def create_app(mount_ui_routes: bool = True, api_dependencies: Optional[List[Any]] = None) -> FastAPI:
+    """Create a standalone FastAPI application with CORS, API router, and optional UI routes."""
+    instance = FastAPI()
+    instance.add_middleware(
+        CORSMiddleware,
+        allow_origins=ALLOWED_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+    )
+    instance.include_router(create_api_router(protected_dependencies=api_dependencies))
+    if mount_ui_routes and os.path.isdir(STATIC_DIR):
+        mount_ui(instance, STATIC_DIR)
+    return instance
+
+
+app = create_app()
 
 if __name__ == "__main__":
     import uvicorn

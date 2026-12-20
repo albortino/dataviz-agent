@@ -159,7 +159,8 @@ export class DataViewManager {
                 if (this.clearSearchBtn) {
                     this.clearSearchBtn.classList.toggle('hidden', !this.activeFilter);
                 }
-                this.applySearchFilter();
+                clearTimeout(this._searchDebounceTimer);
+                this._searchDebounceTimer = setTimeout(() => this.applySearchFilter(), 150);
             });
         }
 
@@ -239,29 +240,43 @@ export class DataViewManager {
 
     async refreshGrid() {
         if (!duckdbEngine || !duckdbEngine.isReady()) return;
+        const seq = (this._refreshSeq = (this._refreshSeq || 0) + 1);
 
         try {
-            // Retrieve 1,000 sample rows
-            let query = `SELECT * FROM ${this.stagingTable}`;
+            const schema = await this.getStagingSchema();
+            let whereClause = '';
             if (this.activeFilter) {
-                // If filter is active, construct a broad string matching condition across columns
-                const schema = await this.getStagingSchema();
-                const likeClauses = schema.map(col => `CAST("${col.name.replace(/"/g, '""')}" AS VARCHAR) ILIKE '%${this.activeFilter.replace(/'/g, "''")}%'`);
+                const escapedLike = this.activeFilter
+                    .replace(/\\/g, '\\\\')
+                    .replace(/%/g, '\\%')
+                    .replace(/_/g, '\\_')
+                    .replace(/'/g, "''");
+                const likeClauses = schema.map(col =>
+                    `CAST("${col.name.replace(/"/g, '""')}" AS VARCHAR) ILIKE '%${escapedLike}%' ESCAPE '\\'`
+                );
                 if (likeClauses.length > 0) {
-                    query += ` WHERE (${likeClauses.join(' OR ')})`;
+                    whereClause = ` WHERE (${likeClauses.join(' OR ')})`;
                 }
             }
-            query += ` LIMIT 1000;`;
-
+            const query = `SELECT * FROM ${this.stagingTable}${whereClause} LIMIT 1000;`;
             const table = await duckdbEngine.query(query);
+            if (seq !== this._refreshSeq) return;
             const rows = tableToObjects(table);
-            const schema = await this.getStagingSchema();
+
+            let totalMatching = this.originalRowCount;
+            if (whereClause) {
+                const cntTbl = await duckdbEngine.query(`SELECT COUNT(*) AS cnt FROM ${this.stagingTable}${whereClause};`);
+                if (seq !== this._refreshSeq) return;
+                totalMatching = Number(cntTbl.getChild('cnt')?.get(0) || 0);
+            }
 
             this.renderTabulator(rows, schema);
 
             if (this.statsBadge) {
                 const sampled = Math.min(rows.length, 1000);
-                this.statsBadge.textContent = `${sampled.toLocaleString()} rows previewed · ${this.originalRowCount.toLocaleString()} total in dataset`;
+                this.statsBadge.textContent = whereClause
+                    ? `${sampled.toLocaleString()} shown · ${totalMatching.toLocaleString()} matching (${this.originalRowCount.toLocaleString()} total)`
+                    : `${sampled.toLocaleString()} rows previewed · ${this.originalRowCount.toLocaleString()} total in dataset`;
             }
         } catch (err) {
             console.error('Failed to refresh Data View grid:', err);
@@ -286,7 +301,7 @@ export class DataViewManager {
 
             return {
                 title: `<div class="dataview-col-header" data-col="${this.escapeHtml(col.name)}">
-                            <span class="dataview-type-tag" title="Type: ${col.type}">${typeIcon}</span>
+                            <span class="dataview-type-tag" title="Type: ${this.escapeHtml(col.type)}">${typeIcon}</span>
                             <span class="dataview-col-title" title="${this.escapeHtml(col.name)}">${this.escapeHtml(col.name)}</span>
                         </div>`,
                 field: col.name,
@@ -323,6 +338,7 @@ export class DataViewManager {
             this.tabulatorTable = new window.Tabulator(container, {
                 data: data,
                 columns: columns,
+                nestedFieldSeparator: false,
                 layout: 'fitDataFill',
                 height: '100%',
                 renderVertical: 'virtual',
@@ -443,12 +459,11 @@ export class DataViewManager {
 
             await this.recordSnapshot();
 
-            // Perform cast via EXCLUDE rebuild to guarantee cross-version compatibility
+            // Use DuckDB REPLACE to preserve column order when casting types.
+            const quotedCol = `"${colName.replace(/"/g, '""')}"`;
             const castSql = `
                 CREATE OR REPLACE TABLE ${this.stagingTable} AS 
-                SELECT 
-                    * EXCLUDE("${colName.replace(/"/g, '""')}"), 
-                    TRY_CAST("${colName.replace(/"/g, '""')}" AS ${targetType}) AS "${colName.replace(/"/g, '""')}" 
+                SELECT * REPLACE (TRY_CAST(${quotedCol} AS ${targetType}) AS ${quotedCol})
                 FROM ${this.stagingTable};
             `;
             await duckdbEngine.query(castSql);
@@ -636,19 +651,20 @@ Rules:
 
     async handleUndo() {
         if (this.stagedSteps.length === 0) return;
-
-        this.stagedSteps.pop();
+        const remaining = this.stagedSteps.slice(0, -1);
 
         try {
-            // Re-materialize staging table from original dataset and replay remaining steps
+            // Re-materialize staging table from original dataset and replay remaining steps before mutating state.
+            const safeBase = `"${String(duckdbEngine.tableName).replace(/"/g, '""')}"`;
             await duckdbEngine.query(
-                `CREATE OR REPLACE TABLE ${this.stagingTable} AS SELECT * FROM ${duckdbEngine.tableName};`
+                `CREATE OR REPLACE TABLE ${this.stagingTable} AS SELECT * FROM ${safeBase};`
             );
 
-            for (const step of this.stagedSteps) {
+            for (const step of remaining) {
                 await duckdbEngine.query(step.sql);
             }
 
+            this.stagedSteps = remaining;
             this.updateStagedUI();
             await this.refreshGrid();
         } catch (err) {
@@ -713,8 +729,9 @@ Rules:
                     renames
                 });
             } else {
+                const safeBase = `"${String(duckdbEngine.tableName).replace(/"/g, '""')}"`;
                 await duckdbEngine.query(
-                    `CREATE OR REPLACE TABLE ${duckdbEngine.tableName} AS SELECT * FROM ${this.stagingTable};`
+                    `CREATE OR REPLACE TABLE ${safeBase} AS SELECT * FROM ${this.stagingTable};`
                 );
                 await duckdbEngine.query(`DROP TABLE IF EXISTS ${this.stagingTable};`);
                 if (renames.length > 0 && this.onColumnsRenamed) {
@@ -722,6 +739,10 @@ Rules:
                 }
             }
 
+            if (this.tabulatorTable) {
+                this.tabulatorTable.destroy();
+                this.tabulatorTable = null;
+            }
             this.stagedSteps = [];
             this.undoHistory = [];
             if (this.modal) this.modal.classList.add('hidden');
@@ -740,6 +761,10 @@ Rules:
             await duckdbEngine.query(`DROP TABLE IF EXISTS ${this.stagingTable};`);
         } catch { }
 
+        if (this.tabulatorTable) {
+            this.tabulatorTable.destroy();
+            this.tabulatorTable = null;
+        }
         this.stagedSteps = [];
         this.undoHistory = [];
         if (this.modal) this.modal.classList.add('hidden');

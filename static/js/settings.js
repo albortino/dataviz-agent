@@ -138,8 +138,9 @@ export class SettingsManager {
     constructor(options = {}) {
         this.onSettingsSaved = options.onSettingsSaved || (() => { });
         this.onClose = typeof options.onClose === 'function' ? options.onClose : (() => { });
+        this.apiBaseUrl = (options.apiBaseUrl || '').replace(/\/$/, '');
         this.presets = {};
-        this.defaultPresetId = 'deepseek-flash';
+        this.defaultPresetId = 'openai';
 
         this.cancelSettingsModalBtn = document.getElementById('cancel-settings-modal-btn');
         this.saveSettingsBtn = document.getElementById('save-settings-btn');
@@ -179,7 +180,7 @@ export class SettingsManager {
 
     async fetchPresets() {
         try {
-            const resp = await fetch('/models');
+            const resp = await fetch(`${this.apiBaseUrl}/models`);
             if (resp.ok) {
                 const data = await resp.json();
                 this.serverSettings = data;
@@ -258,7 +259,7 @@ export class SettingsManager {
         let models = this._catalogCache[presetId];
         if (!models) {
             try {
-                const resp = await fetch(`/models/catalog?provider=${encodeURIComponent(presetId)}`);
+                const resp = await fetch(`${this.apiBaseUrl}/models/catalog?provider=${encodeURIComponent(presetId)}`);
                 if (resp.ok) {
                     const data = await resp.json();
                     models = Array.isArray(data.models) ? data.models : [];
@@ -366,7 +367,7 @@ export class SettingsManager {
         const isCustom = preset === 'custom';
 
         let targetBaseUrl = this.baseUrlInput ? this.baseUrlInput.value.trim() : '';
-        if (!isAzure && !isCustom && this.advBaseUrlInput && this.advBaseUrlInput.value.trim()) {
+        if (!isAzure && !isCustom && this.advBaseUrlInput) {
             targetBaseUrl = this.advBaseUrlInput.value.trim();
         }
 
@@ -374,7 +375,7 @@ export class SettingsManager {
             directBrowser: this.getRouteMode() === 'browser'
         };
         if (this.presetSelect) patch.preset = preset;
-        if (targetBaseUrl) patch.baseUrl = targetBaseUrl;
+        if (this.baseUrlInput || this.advBaseUrlInput) patch.baseUrl = targetBaseUrl;
         if (this.modelNameInput) patch.model = this.modelNameInput.value.trim();
         if (this.apiVersionInput) patch.apiVersion = this.apiVersionInput.value.trim();
         if (this.apiKeyInput) patch.apiKey = this.apiKeyInput.value.trim();
@@ -427,19 +428,22 @@ export class SettingsManager {
             } else {
                 const controller = new AbortController();
                 const timeoutTimer = setTimeout(() => controller.abort(), 6000);
-
-                const resp = await fetch('/validate_key', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        api_key: apiKey || undefined,
-                        base_url: targetBaseUrl || undefined,
-                        model: model || undefined,
-                        api_version: apiVersion || undefined
-                    }),
-                    signal: controller.signal
-                });
-                clearTimeout(timeoutTimer);
+                let resp;
+                try {
+                    resp = await fetch(`${this.apiBaseUrl}/validate_key`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            api_key: apiKey || undefined,
+                            base_url: targetBaseUrl || undefined,
+                            model: model || undefined,
+                            api_version: apiVersion || undefined
+                        }),
+                        signal: controller.signal
+                    });
+                } finally {
+                    clearTimeout(timeoutTimer);
+                }
 
                 const latency = Math.round(performance.now() - start);
 

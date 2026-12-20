@@ -43,10 +43,6 @@ def inspect(ax, chart_intent: str = "") -> List[str]:
             if len(wedges) >= 6:
                 findings.append(
                     "LINT [pie]: 6+ slices detected; use sorted bar chart instead.")
-            elif len(patches) >= 6 and chart_intent == "part_whole":
-                findings.append(
-                    "LINT [pie]: 6+ categories in part-to-whole; use 100% "
-                    "stacked bar or top-N + Other bar instead.")
         except Exception:
             pass
         # 3. Redundant legend for a single series.

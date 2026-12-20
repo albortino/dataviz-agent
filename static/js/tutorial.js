@@ -99,7 +99,21 @@ export class TutorialOverlay {
     }
 
     maybeStartForFirstVisit() {
-        if (this.hasSeen()) return false;
+        if (this.disabled) return false;
+        if (typeof window !== 'undefined' && window.location?.search) {
+            const params = new URLSearchParams(window.location.search);
+            if (params.get('embed') === '1' || params.get('readonly') === '1') {
+                return false;
+            }
+        }
+        try {
+            if (this.storage && typeof this.storage.getItem === 'function') {
+                if (this.storage.getItem(this.storageKey) === '1') return false;
+            }
+        } catch {
+            // Storage blocked (e.g. sandboxed iframe); do not trap user in tutorial loop.
+            return false;
+        }
         this.start(0);
         return true;
     }

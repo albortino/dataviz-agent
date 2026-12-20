@@ -49,17 +49,25 @@ export class ReportExporter {
         md += `\n`;
 
         // 3. Pinned Canvas Insights
-        const canvasItems = this.getCanvasItems();
-        if (Array.isArray(canvasItems) && canvasItems.length > 0) {
+        const canvasItems = (this.getCanvasItems() || []).filter(item => item && item.type !== 'shape');
+        if (canvasItems.length > 0) {
             md += `## 3. Pinned Canvas Insights & Visual Takeaways\n\n`;
             canvasItems.forEach((item, idx) => {
                 md += `### Finding ${idx + 1}: ${item.title || 'Pinned Finding'}\n`;
                 if (item.type === 'view-link') {
                     const p = item.payload || {};
-                    const targetLabel = p.targetView === 'table' ? 'Table' : 'Explorer';
+                    const rawTarget = String(p.view || p.targetView || p.target || '').toLowerCase();
+                    const isExplorer = rawTarget === 'explorer' || rawTarget === 'graphic-walker' || rawTarget === 'graphicwalker' || rawTarget === 'walker';
+                    const targetLabel = isExplorer ? 'Explorer' : 'Table';
                     md += `> **View Link (${targetLabel}):** ${p.description || p.ctaLabel || `Open in ${targetLabel}`}\n`;
                     if (Array.isArray(p.chips) && p.chips.length > 0) {
-                        md += `> *Context:* ${p.chips.map(c => `\`${typeof c === 'string' ? c : (c?.label || c?.column || '')}\``).filter(Boolean).join(', ')}\n`;
+                        const chipLabels = p.chips
+                            .map(c => typeof c === 'string' ? c : (c?.label || c?.column || ''))
+                            .filter(Boolean)
+                            .map(c => `\`${c}\``);
+                        if (chipLabels.length > 0) {
+                            md += `> *Context:* ${chipLabels.join(', ')}\n`;
+                        }
                     }
                     md += `\n`;
                     return;
@@ -69,6 +77,12 @@ export class ReportExporter {
                 const vegaSpec = item.vegaSpec ?? item.payload?.spec;
                 if (vegaSpec) {
                     md += `<details><summary>View Vega-Lite Specification</summary>\n\n\`\`\`json\n${JSON.stringify(vegaSpec, null, 2)}\n\`\`\`\n</details>\n\n`;
+                }
+                if (item.type === 'mermaid' && item.payload?.code) {
+                    md += `\`\`\`mermaid\n${item.payload.code}\n\`\`\`\n\n`;
+                }
+                if (item.type === 'sankey' && item.payload?.state?.text) {
+                    md += `\`\`\`text\n${item.payload.state.text}\n\`\`\`\n\n`;
                 }
             });
         }

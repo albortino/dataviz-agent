@@ -774,12 +774,14 @@ export class MermaidManager {
                 }
                 return next;
             });
+            const topNRaw = this.topNSelect?.value || 'all';
+            const sankeyLimit = topNRaw === 'all' ? 0 : (parseInt(topNRaw, 10) || 50);
             const topFlows = aggregateFlows(flowRows, {
                 sourceCol: col1,
                 targetCol: col2,
                 valCol,
                 aggFunc,
-                limit: 35
+                limit: sankeyLimit
             });
 
             if (topFlows.length === 0) {
@@ -817,8 +819,10 @@ export class MermaidManager {
                 return (raw !== undefined && raw !== null && String(raw).trim() !== '') ? String(raw).trim() : '(Empty)';
             });
 
-            const allAxes = Object.keys(axisGroups);
-            const topAxes = allAxes.slice(0, 8);
+            const topNRaw = this.topNSelect?.value || '10';
+            const radarLimit = topNRaw === 'all' ? 0 : (parseInt(topNRaw, 10) || 10);
+            const allAxes = Object.keys(axisGroups).sort((a, b) => axisGroups[b].length - axisGroups[a].length);
+            const topAxes = radarLimit > 0 ? allAxes.slice(0, radarLimit) : allAxes;
             if (topAxes.length < 3) {
                 this._pendingNotice = `Radar charts require at least 3 unique axes in "${col1}" (found ${topAxes.length}).`;
                 this.textEditor.value = '';
@@ -933,14 +937,16 @@ export class MermaidManager {
                         treeNodes.push({ name: c1Name, value: totalVal });
                     }
                 } else {
-                    const leaves = [];
-                    subEntries.slice(0, 8).forEach(([c2Name, vals]) => {
-                        const leafVal = Math.round(aggregateValues(vals, aggFunc) * 100) / 100;
-                        if (leafVal > 0) {
-                            grandTotal += leafVal;
-                            leaves.push({ name: c2Name, value: leafVal });
-                        }
-                    });
+                    const scored = subEntries
+                        .map(([c2Name, vals]) => ({
+                            name: c2Name,
+                            value: Math.round(aggregateValues(vals, aggFunc) * 100) / 100
+                        }))
+                        .filter(l => l.value > 0)
+                        .sort((a, b) => b.value - a.value);
+                    // Sum grandTotal across all positive leaves before applying any display cap.
+                    scored.forEach(l => { grandTotal += l.value; });
+                    const leaves = topNLimit > 0 ? scored.slice(0, topNLimit) : scored;
                     if (leaves.length > 0) treeNodes.push({ name: c1Name, leaves });
                 }
             });
@@ -1041,7 +1047,11 @@ export class MermaidManager {
             } else if (totalCount > topGroups.length) {
                 this._pendingNotice = `Showing first ${topGroups.length} of ${totalCount} categories.`;
             }
-            const xLabels = topGroups.map(([k]) => `"${stripNewlines(k).substring(0, 14).replace(/"/g, "'")}"`);
+            const xLabels = topGroups.map(([k]) => {
+                const clean = stripNewlines(k).replace(/"/g, "'");
+                const short = clean.length > 28 ? `${clean.slice(0, 27)}…` : clean;
+                return `"${short}"`;
+            });
             const rawYVals = topGroups.map(([, val]) => val);
             const xyTotal = scaleMode === 'pct' ? rawYVals.reduce((acc, v) => acc + v, 0) : 0;
             const yVals = (scaleMode === 'pct' && xyTotal > 0)
@@ -1096,17 +1106,13 @@ export class MermaidManager {
             if (primaryCol && relatedCol) {
                 const e1 = toEntityId(primaryCol, 'ENTITY_A');
                 const e2 = toEntityId(relatedCol, 'ENTITY_B');
-                // Infer cardinality from observed pair uniqueness
-                const pSet = new Set();
-                const rSet = new Set();
+                // Infer cardinality across all rows so late duplicates are detected accurately.
                 const pairToR = new Map();
                 const rToP = new Map();
-                currentData.slice(0, 500).forEach(row => {
+                currentData.forEach(row => {
                     const p = String(row[primaryCol] ?? '').trim();
                     const r = String(row[relatedCol] ?? '').trim();
                     if (!p || !r) return;
-                    pSet.add(p);
-                    rSet.add(r);
                     if (!pairToR.has(p)) pairToR.set(p, new Set());
                     pairToR.get(p).add(r);
                     if (!rToP.has(r)) rToP.set(r, new Set());
@@ -1115,7 +1121,7 @@ export class MermaidManager {
                 const pHasManyR = [...pairToR.values()].some(s => s.size > 1);
                 const rHasManyP = [...rToP.values()].some(s => s.size > 1);
                 const rel = pHasManyR && rHasManyP ? '}o--o{' : (pHasManyR ? '||--o{' : (rHasManyP ? '}o--||' : '||--||'));
-                const extraCols = columns.filter(c => c !== primaryCol && c !== relatedCol).slice(0, 8);
+                const extraCols = columns.filter(c => c !== primaryCol && c !== relatedCol);
                 code += `    ${e1} ${rel} ${e2} : "linked by"\n`;
                 code += `    ${e1} {\n        ${inferErType(primaryCol)} ${toAttrId(primaryCol, 0)} PK\n    }\n`;
                 code += `    ${e2} {\n        ${inferErType(relatedCol)} ${toAttrId(relatedCol, 1)} PK\n`;
@@ -1126,14 +1132,11 @@ export class MermaidManager {
             } else {
                 const tableId = toEntityId(userTitle || 'DATASET', 'DATASET');
                 code += `    ${tableId} {\n`;
-                columns.slice(0, 14).forEach((c, idx) => {
+                columns.forEach((c, idx) => {
                     const pkTag = c === primaryCol ? ' PK' : '';
                     code += `        ${inferErType(c)} ${toAttrId(c, idx)}${pkTag}\n`;
                 });
                 code += `    }\n`;
-                if (columns.length > 14) {
-                    this._pendingNotice = `Showing first 14 of ${columns.length} columns.`;
-                }
             }
             this.textEditor.value = code;
 
@@ -1525,6 +1528,7 @@ export class MermaidManager {
 
     importState(state) {
         if (!state) return;
+        this._pendingNotice = null;
         this.updateColumnOptions();
         if (state.preset && this.presetSelect) {
             this.presetSelect.value = state.preset;

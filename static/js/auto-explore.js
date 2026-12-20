@@ -29,12 +29,19 @@ export function normalizeVegaSpec(rawSpec) {
     if (!spec.mark && !spec.layer && !spec.facet && !spec.repeat && !spec.spec && !spec.hconcat && !spec.vconcat && !spec.concat) {
         return null;
     }
+    const isCompound = Boolean(spec.hconcat || spec.vconcat || spec.concat || spec.facet || spec.repeat);
+    if (isCompound) {
+        return {
+            $schema: 'https://vega.github.io/schema/vega-lite/v5.json',
+            ...spec
+        };
+    }
     const maxCardWidth = COL_WIDTH - 40;
     const width = (typeof spec.width === 'number' && spec.width > 0 && spec.width < maxCardWidth)
         ? spec.width
         : 'container';
     const height = (typeof spec.height === 'number' && spec.height > 0)
-        ? Math.min(spec.height, 320)
+        ? Math.min(spec.height, 600)
         : 220;
     return {
         $schema: 'https://vega.github.io/schema/vega-lite/v5.json',
@@ -255,7 +262,7 @@ function stripVegaDataValues(spec) {
     return compact;
 }
 
-export function readAgentCanvasMemory(canvasMgr, { maxChars = 6000 } = {}) {
+export function readAgentCanvasMemory(canvasMgr, { maxChars = 16000 } = {}) {
     if (!canvasMgr) return { cards: [], text: '' };
     canvasMgr.flushPendingEdits?.();
 
@@ -266,10 +273,13 @@ export function readAgentCanvasMemory(canvasMgr, { maxChars = 6000 } = {}) {
     const agentCards = allCards.filter(isAgentCard);
     if (agentCards.length === 0) return { cards: [], text: '' };
 
-    const chunks = [];
+    // Keep newest AGENT cards and latest user edits when truncating to maxChars.
+    const selected = [];
     let usedChars = 0;
+    let omittedCount = 0;
 
-    for (const card of agentCards) {
+    for (let i = agentCards.length - 1; i >= 0; i--) {
+        const card = agentCards[i];
         let entry = '';
         if (card.type === 'text' || card.type === 'markdown') {
             const rawContent = String(card.payload?.content || '');
@@ -284,20 +294,26 @@ export function readAgentCanvasMemory(canvasMgr, { maxChars = 6000 } = {}) {
         if (!entry) continue;
 
         if (usedChars + entry.length > maxChars) {
-            if (chunks.length === 0) {
-                chunks.push(`${entry.slice(0, Math.max(0, maxChars - 18))}\n... [truncated]`);
+            if (selected.length === 0) {
+                selected.push(`${entry.slice(0, Math.max(0, maxChars - 18))}\n... [truncated]`);
+                omittedCount = i;
             } else {
-                chunks.push('... [older/remaining AGENT cards truncated]');
+                omittedCount = i + 1;
             }
             break;
         }
-        chunks.push(entry);
+        selected.push(entry);
         usedChars += entry.length + 2;
+    }
+
+    selected.reverse();
+    if (omittedCount > 0) {
+        selected.unshift(`... [${omittedCount} older AGENT card(s) omitted]`);
     }
 
     return {
         cards: agentCards,
-        text: chunks.join('\n\n')
+        text: selected.join('\n\n')
     };
 }
 
@@ -526,6 +542,7 @@ export class AutoExploreController {
             return null;
         }
 
+        const runId = (this._runId = (this._runId || 0) + 1);
         const focus = String(focusPrompt || this.focusText || '').trim();
         this.focusText = focus;
         this.running = true;
@@ -537,7 +554,7 @@ export class AutoExploreController {
         this.renderRunningPill();
 
         this.timerId = setInterval(() => {
-            if (this.running) this.renderRunningPill();
+            if (this._runId === runId && this.running) this.renderRunningPill();
         }, 1000);
 
         const canvasMgr = this.getCanvasManager?.();
@@ -573,6 +590,7 @@ export class AutoExploreController {
                 canvasMemory,
                 abortSignal: signal,
                 onProgress: ({ step, toolNames }) => {
+                    if (this._runId !== runId) return;
                     const hasCanvasTool = Array.isArray(toolNames)
                         ? toolNames.some(n => String(n).includes('create_canvas_'))
                         : String(toolNames || '').includes('create_canvas_');
@@ -590,6 +608,8 @@ export class AutoExploreController {
                     this.renderRunningPill();
                 }
             });
+
+            if (this._runId !== runId) return result;
 
             if (!this.running || signal.aborted || result?.aborted) {
                 this.clearStatusPill();
@@ -610,21 +630,28 @@ export class AutoExploreController {
                 this.switchToView?.('canvas');
                 this.showToast?.('Auto-Explore finished on Canvas');
             } else {
+                if (this.timerId) {
+                    clearInterval(this.timerId);
+                    this.timerId = null;
+                }
                 this.renderReadyPill();
             }
 
             return result;
         } catch (err) {
+            if (this._runId !== runId) return null;
             this.clearStatusPill();
             this.showToast?.(err?.message || 'Auto-explore failed', 'error');
             return null;
         } finally {
-            if (this.timerId) {
-                clearInterval(this.timerId);
-                this.timerId = null;
+            if (this._runId === runId) {
+                if (this.timerId) {
+                    clearInterval(this.timerId);
+                    this.timerId = null;
+                }
+                this.running = false;
+                this.abortController = null;
             }
-            this.running = false;
-            this.abortController = null;
         }
     }
 

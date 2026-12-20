@@ -1,15 +1,16 @@
 import os
 import re
 import json
+import math
 import pandas as pd
 import numpy as np
 from openai import OpenAI, AzureOpenAI
 try:
     from src.tools import get_dataframe_schema, OPENAI_TOOLS, CLIENT_DELEGATED_TOOLS
-    from src.sandbox import execute_python_code
+    from src.sandbox import execute_python_code, _json_safe_cell
 except ImportError:
     from tools import get_dataframe_schema, OPENAI_TOOLS, CLIENT_DELEGATED_TOOLS
-    from sandbox import execute_python_code
+    from sandbox import execute_python_code, _json_safe_cell
 try:
     from src.agent_skills import normalize_active_skills
 except ImportError:
@@ -41,29 +42,10 @@ def _sanitize_answer(text: str) -> str:
 
 
 def _sanitize_records(records):
-    """Convert NaN/Inf and numpy types to JSON-safe Python types."""
+    """Convert NaN/Inf, pd.NA/NaT, numpy scalars, and dates to JSON-safe Python types."""
     sanitized = []
     for r in records:
-        nr = {}
-        for k, v in r.items():
-            # numpy scalars
-            if isinstance(v, (np.generic,)):
-                try:
-                    v = v.item()
-                except:
-                    v = str(v)
-            # NaN or infinite
-            try:
-                if v is None:
-                    nr[k] = None
-                    continue
-                if isinstance(v, float) and (np.isnan(v) or np.isinf(v)):
-                    nr[k] = None
-                    continue
-            except Exception:
-                pass
-            nr[k] = v
-        sanitized.append(nr)
+        sanitized.append({k: _json_safe_cell(v) for k, v in r.items()})
     return sanitized
 
 
@@ -81,12 +63,14 @@ class ReActAgent:
         delegate_client_tools: bool = True,
         client=None,
         timeout: float = 45.0,
+        max_steps: int = 10,
     ):
         self.df = df if df is not None else pd.DataFrame()
         self.schema = get_dataframe_schema(self.df)
         self.row_count = row_count if row_count is not None else len(self.df)
         self.dataset_profile = dataset_profile or ""
         self.delegate_client_tools = delegate_client_tools
+        self.max_steps = max(1, int(max_steps))
         self.active_skills = normalize_active_skills(active_skills)
         self.dataviz_on = "dataviz" in self.active_skills
         self.audit_on = "data-audit" in self.active_skills
@@ -95,7 +79,7 @@ class ReActAgent:
         
         self.api_key = api_key or os.getenv("LLM_API_KEY") or ""
         self.base_url = (base_url or os.getenv("LLM_BASE_URL") or "https://api.deepseek.com").strip()
-        self.model_name = (model_name or os.getenv("LLM_MODEL") or "deepseek-flash").strip()
+        self.model_name = (model_name or os.getenv("LLM_MODEL") or "deepseek-chat").strip()
         self.api_version = (api_version or os.getenv("LLM_API_VERSION") or "2024-10-21").strip()
 
         if self.base_url and not self.base_url.startswith("http://") and not self.base_url.startswith("https://"):
@@ -122,9 +106,18 @@ class ReActAgent:
                 timeout=timeout
             )
 
-    def _build_response(self, answer: str, logs: list = None, images: list = None, code_blocks: list = None, status: str = "completed") -> dict:
+    def _build_response(
+        self,
+        answer: str,
+        logs: list = None,
+        images: list = None,
+        code_blocks: list = None,
+        status: str = "completed",
+        error: str = None,
+        usage: dict = None,
+    ) -> dict:
         """Helper to construct standardized agent response dictionary."""
-        return {
+        res = {
             "status": status,
             "answer": answer,
             "logs": logs or [],
@@ -132,6 +125,11 @@ class ReActAgent:
             "code_blocks": code_blocks or [],
             "df_head": _sanitize_records(self.df.head(5).to_dict(orient='records')) if hasattr(self.df, 'head') else []
         }
+        if error is not None:
+            res["error"] = error
+        if usage is not None:
+            res["usage"] = usage
+        return res
 
     def _execute_tool(self, tool_name: str, tool_args: dict):
         """Executes server-side Python tools directly and rejects un-delegated or unknown tools."""
@@ -143,7 +141,19 @@ class ReActAgent:
             sql_query = args.get("sql_query") or args.get("query") or args.get("sql")
             try:
                 result = execute_python_code(self.df, code, sql_query=sql_query)
-                return str(result.get("output", ""))[:1000], result.get("images", [])
+                raw_out = str(result.get("output", ""))
+                max_chars = 16000
+                if len(raw_out) > max_chars:
+                    # Preserve trailing LINT warnings so chart self-correction keeps working.
+                    lint_lines = [ln for ln in raw_out.splitlines() if "LINT [" in ln or "LINT:" in ln]
+                    head = raw_out[:max_chars]
+                    suffix = "\n...[output truncated]"
+                    if lint_lines:
+                        missing = [ln for ln in lint_lines if ln not in head]
+                        if missing:
+                            suffix += "\n" + "\n".join(missing)
+                    raw_out = head + suffix
+                return raw_out, result.get("images", [])
             except Exception as e:
                 return f"Tool execution error: {str(e)}", []
         if tool_name in CLIENT_DELEGATED_TOOLS:
@@ -242,9 +252,11 @@ class ReActAgent:
             tools = [t for t in tools if not (isinstance(t, dict) and t.get("function", {}).get("name") == "audit_dataset")]
         return tools
 
-    def process_query(self, user_query: str = None, messages: list = None, tool_results: list = None):
+    def process_query(self, user_query: str = None, messages: list = None, tool_results: list = None, max_steps: int = None):
         logs = []
         image_runs = []
+        usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        has_usage = False
 
         def serialize_msg(m):
             if isinstance(m, dict):
@@ -268,11 +280,13 @@ class ReActAgent:
                 {"role": "user", "content": user_query or "Please analyze the dataset."}
             ]
         else:
-            # Rehydrating conversation from client turn
+            # Rehydrating conversation from client turn; enforce server system prompt at index 0.
             messages = [serialize_msg(m) for m in messages]
             if not messages or messages[0].get("role") != "system":
                 messages.insert(0, {"role": "system", "content": system_prompt})
-            if user_query and (not messages or messages[-1].get("content") != user_query):
+            else:
+                messages[0] = {"role": "system", "content": system_prompt}
+            if user_query and not tool_results and (not messages or messages[-1].get("content") != user_query):
                 messages.append({"role": "user", "content": user_query})
             if tool_results:
                 for tr in tool_results:
@@ -283,9 +297,9 @@ class ReActAgent:
                         "tool_call_id": tr_id,
                         "content": str(tr_content)
                     })
-                    logs.append(f"Observation (DuckDB-Wasm): {str(tr_content)[:400]}")
+                    logs.append(f"Observation (DuckDB-Wasm): {str(tr_content)[:1000]}")
 
-        max_steps = 10
+        effective_max_steps = max(1, int(max_steps if max_steps is not None else self.max_steps))
         tool_call_counts = {}
         last_tool_call_key = None
         for m in messages:
@@ -308,18 +322,31 @@ class ReActAgent:
 
         try:
             active_tools = self._active_openai_tools()
-            for step in range(max_steps):
-                is_last_step = (step == max_steps - 1)
+            for step in range(effective_max_steps):
+                is_last_step = (step == effective_max_steps - 1)
 
-                response = self.client.chat.completions.create(
-                    model=self.model_name,
-                    messages=messages,
-                    tools=active_tools if not is_last_step else None,
-                    tool_choice="auto" if not is_last_step else "none",
-                    temperature=0.1
-                )
-                
-                choice = response.choices[0]
+                create_kwargs = {
+                    "model": self.model_name,
+                    "messages": messages,
+                    "temperature": 0.1,
+                }
+                if not is_last_step and active_tools:
+                    create_kwargs["tools"] = active_tools
+                    create_kwargs["tool_choice"] = "auto"
+
+                response = self.client.chat.completions.create(**create_kwargs)
+
+                step_usage = getattr(response, "usage", None)
+                if step_usage is not None:
+                    has_usage = True
+                    usage_totals["prompt_tokens"] += int(getattr(step_usage, "prompt_tokens", 0) or 0)
+                    usage_totals["completion_tokens"] += int(getattr(step_usage, "completion_tokens", 0) or 0)
+                    usage_totals["total_tokens"] += int(getattr(step_usage, "total_tokens", 0) or 0)
+
+                choices = getattr(response, "choices", None) or []
+                if not choices:
+                    raise ValueError("LLM provider returned an empty choices list.")
+                choice = choices[0]
                 message = choice.message
                 
                 if getattr(message, 'tool_calls', None) and not is_last_step:
@@ -329,11 +356,21 @@ class ReActAgent:
                     client_calls = []
                     for tool_call in message.tool_calls:
                         func_name = tool_call.function.name
-                        try:
-                            func_args = json.loads(tool_call.function.arguments)
-                        except Exception:
-                            func_args = {}
                         tc_id = tool_call.id
+                        try:
+                            raw_arguments = tool_call.function.arguments
+                            func_args = json.loads(raw_arguments) if isinstance(raw_arguments, str) else (raw_arguments or {})
+                            if not isinstance(func_args, dict):
+                                raise ValueError("Tool arguments must be a JSON object.")
+                        except (json.JSONDecodeError, ValueError, TypeError) as arg_err:
+                            err_obs = f"Error: Invalid JSON arguments for '{func_name}' ({arg_err}). Please retry with valid JSON."
+                            logs.append(f"Step {step+1} [Invalid Args]: {func_name}: {err_obs}")
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc_id,
+                                "content": err_obs,
+                            })
+                            continue
 
                         call_key = _canonical_tool_key(func_name, func_args)
                         call_count = tool_call_counts.get(call_key, 0) + 1
@@ -357,9 +394,15 @@ class ReActAgent:
                                 "name": func_name,
                                 "arguments": func_args
                             })
+                            if func_name == "propose_column":
+                                tool_call_counts.clear()
+                                last_tool_call_key = None
                         else:
                             logs.append(f"Step {step+1} [Tool Call]: {func_name}({json.dumps(func_args)})")
                             observation, imgs = self._execute_tool(func_name, func_args)
+                            if observation.startswith(("Error:", "Execution error:", "Tool execution error:")):
+                                tool_call_counts.pop(call_key, None)
+                                last_tool_call_key = None
                             has_lint = "LINT [" in observation or "LINT:" in observation
                             if imgs:
                                 # If the previous chart had a lint warning and a new chart was generated to fix it,
@@ -384,7 +427,7 @@ class ReActAgent:
                     if client_calls:
                         collected_images = [img for run in image_runs for img in run.get("imgs", [])]
                         collected_code = [run.get("code", "") for run in image_runs for _ in run.get("imgs", [])]
-                        return {
+                        resp = {
                             "status": "requires_action",
                             "tool_calls": client_calls,
                             "messages": [serialize_msg(m) for m in messages],
@@ -393,8 +436,11 @@ class ReActAgent:
                             "code_blocks": collected_code,
                             "df_head": _sanitize_records(self.df.head(5).to_dict(orient='records')) if hasattr(self.df, 'head') else []
                         }
+                        if has_usage:
+                            resp["usage"] = dict(usage_totals)
+                        return resp
 
-                    if step == max_steps - 2:
+                    if step == effective_max_steps - 2:
                         messages.append({
                             "role": "system",
                             "content": "You have completed your analysis tool execution. Please now synthesize your findings and give your concise final answer to the user."
@@ -405,7 +451,10 @@ class ReActAgent:
                     logs.append(f"Step {step+1} [Answer]: {answer}")
                     collected_images = [img for run in image_runs for img in run.get("imgs", [])]
                     collected_code = [run.get("code", "") for run in image_runs for _ in run.get("imgs", [])]
-                    return self._build_response(answer, logs, collected_images, collected_code)
+                    return self._build_response(
+                        answer, logs, collected_images, collected_code,
+                        usage=dict(usage_totals) if has_usage else None,
+                    )
 
         except Exception as e:
             err_msg = (
@@ -415,10 +464,18 @@ class ReActAgent:
             logs.append(f"Agent Execution Error: {str(e)}")
             collected_images = [img for run in image_runs for img in run.get("imgs", [])]
             collected_code = [run.get("code", "") for run in image_runs for _ in run.get("imgs", [])]
-            return self._build_response(err_msg, logs, collected_images, collected_code)
+            return self._build_response(
+                err_msg, logs, collected_images, collected_code,
+                status="error",
+                error=str(e),
+                usage=dict(usage_totals) if has_usage else None,
+            )
 
         collected_images = [img for run in image_runs for img in run.get("imgs", [])]
         collected_code = [run.get("code", "") for run in image_runs for _ in run.get("imgs", [])]
         last_answer = "Generated the requested chart(s) based on your dataset." if collected_images else "Here is the summary based on the analysis completed."
-        return self._build_response(_sanitize_answer(last_answer), logs, collected_images, collected_code)
+        return self._build_response(
+            _sanitize_answer(last_answer), logs, collected_images, collected_code,
+            usage=dict(usage_totals) if has_usage else None,
+        )
 

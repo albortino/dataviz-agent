@@ -6,7 +6,7 @@
  */
 
 import { escapeHtml } from './studio-utils.js';
-import { validateCardColumns } from './deep-link.js';
+import { validateCardColumns, normalizeViewLinkTarget } from './deep-link.js';
 
 function formatTimestamp(ts) {
     if (!ts) return '';
@@ -16,11 +16,7 @@ function formatTimestamp(ts) {
 }
 
 function getViewLinkTargetLabel(card) {
-    const raw = String(card?.payload?.view || card?.payload?.targetView || card?.payload?.target || '').toLowerCase();
-    if (raw === 'explorer' || raw === 'graphic-walker' || raw === 'walker') {
-        return 'Explorer';
-    }
-    return 'Table';
+    return normalizeViewLinkTarget(card?.payload) === 'explorer' ? 'Explorer' : 'Table';
 }
 
 export function isAgentCard(card) {
@@ -36,7 +32,7 @@ export function isAgentCard(card) {
 
 export class CanvasManager {
     constructor(options = {}) {
-        const { container, getData, onOpenVega, onOpenMermaid, onOpenSankey, onOpenViewLink, onToast } = options;
+        const { container, getData, onOpenVega, onOpenMermaid, onOpenSankey, onOpenViewLink, onToast, onDirty, readOnly = false } = options;
         this.container = container;
         this.world = container ? container.querySelector('#canvas-world') : null;
         this.dock = container ? container.querySelector('#canvas-control-dock') : null;
@@ -49,6 +45,8 @@ export class CanvasManager {
         this.onOpenSankey = onOpenSankey;
         this.onOpenViewLink = onOpenViewLink || null;
         this.onToast = typeof onToast === 'function' ? onToast : null;
+        this.onDirty = typeof onDirty === 'function' ? onDirty : null;
+        this.readOnly = Boolean(readOnly);
 
         this.cards = new Map();
         this.currentScale = 1.0;
@@ -60,6 +58,7 @@ export class CanvasManager {
 
         this._toastTimeout = null;
         this._boundPinHandler = (e) => {
+            if (this.readOnly) return;
             if (e && e.detail) {
                 this.addCard(e.detail);
             }
@@ -71,6 +70,7 @@ export class CanvasManager {
             }
         };
         this._boundKeyDown = (e) => {
+            if (this.readOnly) return;
             if (!this.selectedShapeId) return;
             if (e.key !== 'Delete' && e.key !== 'Backspace') return;
             const active = typeof document !== 'undefined' ? document.activeElement : null;
@@ -320,6 +320,11 @@ export class CanvasManager {
         const width = Number.isFinite(cardData.width) ? cardData.width : defaultWidth;
         const height = Number.isFinite(cardData.height) ? cardData.height : defaultHeight;
         const zIndex = Number.isFinite(cardData.zIndex) ? cardData.zIndex : ++this.nextZIndex;
+        if (zIndex > this.nextZIndex) this.nextZIndex = zIndex;
+        // Remove previous DOM node if adding a card with an existing ID.
+        if (this.cards.has(id)) {
+            this.cards.get(id)?.el?.remove?.();
+        }
         const payload = cardData.payload ? JSON.parse(JSON.stringify(cardData.payload)) : {};
         const source = {
             ...(cardData.source || {}),
@@ -376,6 +381,7 @@ export class CanvasManager {
 
         if (!options.silent) {
             this.showToast('Pinned to Canvas');
+            this.onDirty?.({ action: 'add', id });
         }
 
         return card;
@@ -433,9 +439,10 @@ export class CanvasManager {
         const hasColumnDeps = isViewLink || card.type === 'vega' || card.type === 'sankey';
         const viewLinkTarget = isViewLink ? getViewLinkTargetLabel(card) : '';
         const badgeLabel = isViewLink ? viewLinkTarget : (typeLabels[card.type] || card.type.toUpperCase());
+        const safeTypeClass = String(card.type || 'card').replace(/[^a-z0-9-]/gi, '');
         const badgeClass = isViewLink
             ? `badge-card badge-view-link badge-view-link-${viewLinkTarget.toLowerCase()}`
-            : `badge-card badge-${card.type}`;
+            : `badge-card badge-${safeTypeClass}`;
 
         const canOpenStudio = ['vega', 'mermaid', 'sankey'].includes(card.type);
         const isFromAgent = card.source?.origin === 'agent' || !!card.source?.chatId;
@@ -1032,6 +1039,7 @@ export class CanvasManager {
     mountCardBody(card, cardBody) {
         if (!cardBody) return;
         cardBody.innerHTML = '';
+        if (cardBody.shadowRoot) cardBody.shadowRoot.innerHTML = '';
 
         switch (card.type) {
             case 'vega': {
@@ -1087,7 +1095,9 @@ export class CanvasManager {
 
             case 'plot': {
                 const src = card.payload?.dataUrl || card.payload?.imgUrl || card.payload?.src || card.payload?.svgString || '';
-                if (src) {
+                if (typeof src === 'string' && src.trim().startsWith('<svg')) {
+                    this.mountIsolatedSvg(cardBody, src);
+                } else if (src) {
                     const img = document.createElement('img');
                     img.className = 'canvas-plot-img';
                     img.src = src;
@@ -1189,9 +1199,9 @@ export class CanvasManager {
 
                 const renderContent = () => {
                     const raw = card.payload?.content || '';
-                    if (typeof window !== 'undefined' && window.marked) {
+                    if (typeof window !== 'undefined' && window.marked && window.DOMPurify) {
                         const parsed = window.marked.parse(raw);
-                        contentDiv.innerHTML = window.DOMPurify ? window.DOMPurify.sanitize(parsed) : parsed;
+                        contentDiv.innerHTML = window.DOMPurify.sanitize(parsed);
                     } else {
                         contentDiv.textContent = raw;
                     }
@@ -1205,6 +1215,7 @@ export class CanvasManager {
                 cardBody.appendChild(textarea);
 
                 const enterEdit = () => {
+                    if (this.readOnly) return;
                     textarea.value = card.payload?.content || '';
                     contentDiv.classList.add('hidden');
                     textarea.classList.remove('hidden');
@@ -1217,8 +1228,13 @@ export class CanvasManager {
                     renderContent();
                     textarea.classList.add('hidden');
                     contentDiv.classList.remove('hidden');
+                    this.onDirty?.({ action: 'edit', id: card.id });
                 };
+                if (card.el) card.el._exitEdit = exitEdit;
 
+                textarea.addEventListener('input', () => {
+                    card.payload.content = textarea.value;
+                });
                 contentDiv.addEventListener('dblclick', enterEdit);
                 textarea.addEventListener('blur', exitEdit);
                 textarea.addEventListener('keydown', (e) => {
@@ -1232,15 +1248,16 @@ export class CanvasManager {
     mountIsolatedSvg(cardBody, svgString) {
         if (!cardBody || !svgString) return;
 
-        const cleanSvg = (typeof window !== 'undefined' && window.DOMPurify)
-            ? window.DOMPurify.sanitize(svgString, { USE_PROFILES: { svg: true } })
-            : svgString;
+        // Require DOMPurify before injecting SVG markup; otherwise show plain text safely.
+        if (typeof window === 'undefined' || !window.DOMPurify) {
+            cardBody.textContent = 'SVG preview unavailable (DOMPurify not loaded).';
+            return;
+        }
+        const cleanSvg = window.DOMPurify.sanitize(svgString, { USE_PROFILES: { svg: true } });
 
-        if (cardBody.attachShadow) {
-            let shadow = cardBody.shadowRoot;
-            if (!shadow) {
-                shadow = cardBody.attachShadow({ mode: 'open' });
-            }
+        // Reuse an existing Shadow DOM root on cardBody so rerenderCard() does not throw NotSupportedError.
+        const shadow = cardBody.shadowRoot || (cardBody.attachShadow ? cardBody.attachShadow({ mode: 'open' }) : null);
+        if (shadow) {
             shadow.innerHTML = `
                 <style>
                     :host {
@@ -1563,14 +1580,22 @@ export class CanvasManager {
         }));
     }
 
+    setReadOnly(flag) {
+        this.readOnly = Boolean(flag);
+        this.container?.classList?.toggle?.('is-readonly', this.readOnly);
+        if (this.readOnly) this.selectShape(null);
+    }
+
     openInStudio(card) {
         if (!card) return;
         if (card.type === 'vega') {
-            this.onOpenVega?.(card.payload?.spec, card.id);
+            this.onOpenVega?.(card.payload?.spec, null);
         } else if (card.type === 'mermaid') {
-            this.onOpenMermaid?.(card.payload?.code || card.payload?.svgString, card.id);
+            if (card.payload?.code) {
+                this.onOpenMermaid?.(card.payload.code, null);
+            }
         } else if (card.type === 'sankey') {
-            this.onOpenSankey?.(card.payload, card.id);
+            this.onOpenSankey?.(card.payload, null);
         } else if (card.type === 'view-link') {
             this.onOpenViewLink?.(card);
         }
@@ -1779,12 +1804,15 @@ export class CanvasManager {
         }
     }
 
-    resetViewport() {
+    resetViewport(immediate = false) {
         if (this.zoomBehavior && this.container && typeof window !== 'undefined' && window.d3) {
-            window.d3.select(this.container)
-                .transition()
-                .duration(300)
-                .call(this.zoomBehavior.transform, window.d3.zoomIdentity);
+            const sel = window.d3.select(this.container);
+            sel.interrupt?.();
+            if (immediate) {
+                sel.call(this.zoomBehavior.transform, window.d3.zoomIdentity);
+            } else {
+                sel.transition().duration(300).call(this.zoomBehavior.transform, window.d3.zoomIdentity);
+            }
         } else {
             this.panX = 0;
             this.panY = 0;
@@ -1794,6 +1822,7 @@ export class CanvasManager {
     }
 
     exportState() {
+        this.flushPendingEdits();
         return {
             version: 1,
             viewport: {
@@ -1822,10 +1851,12 @@ export class CanvasManager {
             if (card.el) card.el.remove();
         }
         this.cards.clear();
-        if (this.content) {
-            this.content.innerHTML = '';
+        if (this.world) {
+            this.world.innerHTML = '';
         }
-        this.resetViewport();
+        this.selectedShapeId = null;
+        this.nextZIndex = 10;
+        this.resetViewport(true);
         this.updateCardCountBadge();
     }
 
@@ -1837,14 +1868,16 @@ export class CanvasManager {
         this.clear();
         if (!state) return;
 
-        // Restore viewport
+        // Restore viewport (interrupt any pending D3 transition first so saved pan/zoom persists).
         const vp = state.viewport || { panX: 0, panY: 0, zoom: 1.0 };
         const k = Math.max(0.15, Math.min(3.0, vp.zoom || 1.0));
         const px = vp.panX || 0;
         const py = vp.panY || 0;
 
         if (this.zoomBehavior && this.container && typeof window !== 'undefined' && window.d3) {
-            window.d3.select(this.container).call(
+            const sel = window.d3.select(this.container);
+            sel.interrupt?.();
+            sel.call(
                 this.zoomBehavior.transform,
                 window.d3.zoomIdentity.translate(px, py).scale(k)
             );

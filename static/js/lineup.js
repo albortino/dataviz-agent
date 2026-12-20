@@ -516,7 +516,7 @@ export class LineUpManager {
         let validDump = dump;
         if (dump) {
             const liveCols = new Set();
-            const sampleLimit = Math.min(dataset.length, 50);
+            const sampleLimit = Math.min(dataset.length, 500);
             for (let i = 0; i < sampleLimit; i++) {
                 const row = dataset[i];
                 if (row && typeof row === 'object') {

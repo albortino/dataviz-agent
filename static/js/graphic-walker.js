@@ -179,7 +179,7 @@ export function extractExplorerColumns(snapshotOrIntent) {
                 for (const entry of entries) {
                     if (!entry || typeof entry !== 'object') continue;
                     if (entry.fid && GW_SYNTHETIC_FIDS.has(entry.fid)) continue;
-                    const col = entry.name || entry.fid || entry.column || entry.field;
+                    const col = entry.fid || entry.name || entry.column || entry.field;
                     if (typeof col === 'string' && col) out.add(col);
                 }
             }
@@ -286,6 +286,7 @@ export class GraphicWalkerManager {
         this.loadingEl = document.getElementById('graphic-walker-loading');
         this.embedModule = null;
         this.instance = null;
+        if (this.storeRef) this.storeRef.current = null;
         this.isLoading = false;
         this.hasRenderedData = false;
         this.lastDataRef = null;
@@ -313,6 +314,7 @@ export class GraphicWalkerManager {
             }
         }
         this.instance = null;
+        if (this.storeRef) this.storeRef.current = null;
     }
 
     /**
@@ -513,6 +515,8 @@ export class GraphicWalkerManager {
         try {
             const embed = await this.loadModule();
             if (!embed || !this.root) return;
+            // Re-read pendingSpec after async module load in case importState ran while scripts downloaded.
+            const effectiveSpec = initialSpec || this.pendingSpec || targetSpec;
 
             const cleanData = this.sanitizeData(rawData);
             const rawFields = this.inferRawFields(cleanData);
@@ -530,27 +534,27 @@ export class GraphicWalkerManager {
                 storeRef: this.storeRef
             };
 
-            if (targetSpec) {
-                props.chart = targetSpec;
-                props.spec = targetSpec;
-                this.pendingSpec = targetSpec;
+            if (effectiveSpec) {
+                props.chart = effectiveSpec;
+                props.spec = effectiveSpec;
+                this.pendingSpec = effectiveSpec;
             }
 
             // Directly pass clean tabular data and inferred field schemas
             this.instance = embed(this.root, props);
 
-            if (targetSpec) {
+            if (effectiveSpec) {
                 this._pendingSpecTimer = setTimeout(() => {
                     this._pendingSpecTimer = null;
                     try {
                         const importer = typeof this.storeRef?.current?.importCode === 'function'
-                            ? () => this.storeRef.current.importCode(targetSpec)
+                            ? () => this.storeRef.current.importCode(effectiveSpec)
                             : (typeof this.storeRef?.current?.store?.importCode === 'function'
-                                ? () => this.storeRef.current.store.importCode(targetSpec)
+                                ? () => this.storeRef.current.store.importCode(effectiveSpec)
                                 : null);
                         if (importer) {
                             importer();
-                            if (this.pendingSpec === targetSpec) {
+                            if (this.pendingSpec === effectiveSpec) {
                                 this.pendingSpec = null;
                             }
                         }
@@ -651,22 +655,27 @@ export class GraphicWalkerManager {
 
     importState(state) {
         if (!state || !state.spec) return;
+        this._clearPendingSpecTimer();
         this.pendingSpec = state.spec;
-        const importer = typeof this.storeRef?.current?.importCode === 'function'
-            ? () => this.storeRef.current.importCode(state.spec)
-            : (typeof this.storeRef?.current?.store?.importCode === 'function'
-                ? () => this.storeRef.current.store.importCode(state.spec)
-                : null);
-        if (importer) {
-            try {
-                importer();
-                this.pendingSpec = null;
-                return;
-            } catch (err) {
-                console.warn('Error applying spec to active Graphic-Walker store:', err);
+        const rawData = this.getData();
+        const dataChanged = this.hasRenderedData && rawData && this.lastDataRef !== rawData;
+        if (!dataChanged) {
+            const importer = typeof this.storeRef?.current?.importCode === 'function'
+                ? () => this.storeRef.current.importCode(state.spec)
+                : (typeof this.storeRef?.current?.store?.importCode === 'function'
+                    ? () => this.storeRef.current.store.importCode(state.spec)
+                    : null);
+            if (importer) {
+                try {
+                    importer();
+                    this.pendingSpec = null;
+                    return;
+                } catch (err) {
+                    console.warn('Error applying spec to active Graphic-Walker store:', err);
+                }
             }
         }
-        const rawData = this.getData();
+        if (this.isLoading) return;
         if (rawData && rawData.length > 0) {
             this.hasRenderedData = false;
             this.render(rawData, state.spec);

@@ -141,7 +141,18 @@ def direct_label_last(ax) -> None:
             x, y = line.get_xdata(), line.get_ydata()
             if len(x) == 0:
                 continue
-            ax.text(x[-1], y[-1], f" {label}",
+            last_idx = None
+            for i in range(len(x) - 1, -1, -1):
+                try:
+                    xv, yv = float(x[i]), float(y[i])
+                    if xv == xv and yv == yv and abs(xv) != float("inf") and abs(yv) != float("inf"):
+                        last_idx = i
+                        break
+                except (TypeError, ValueError):
+                    continue
+            if last_idx is None:
+                continue
+            ax.text(x[last_idx], y[last_idx], f" {label}",
                     color=line.get_color(), fontsize=8.5, va="center",
                     ha="left", clip_on=False)
             labeled += 1
@@ -150,9 +161,9 @@ def direct_label_last(ax) -> None:
             span = xmax - xmin
             if span > 0:
                 ax.set_xlim(xmin, xmax + span * 0.12)
-        leg = ax.get_legend()
-        if leg is not None:
-            leg.remove()
+            leg = ax.get_legend()
+            if leg is not None:
+                leg.remove()
     except Exception:
         pass
 
